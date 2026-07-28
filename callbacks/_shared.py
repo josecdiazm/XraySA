@@ -80,7 +80,22 @@ def wedge_overlay_trace(az_min, az_max, q_min, q_max, *, color="beige"):
     )
 
 
-AZIMUTH_COLORS = ["magenta", "gold", "cyan", "orchid", "chartreuse"]
+# 10-hue colorblind-safe categorical palette (validated with the dataviz
+# skill's validate_palette.py against protanopia/deuteranopia/tritanopia,
+# all-pairs since any subset of wedges can appear together): the first 8
+# hues plus two more in the widest open hue gaps (teal, purple-pink).
+AZIMUTH_COLORS = [
+    "#2a78d6",  # blue
+    "#1baf7a",  # aqua
+    "#eda100",  # yellow
+    "#008300",  # green
+    "#4a3aa7",  # violet
+    "#e34948",  # red
+    "#e87ba4",  # magenta
+    "#eb6834",  # orange
+    "#008fb8",  # teal
+    "#8a2f96",  # purple-pink
+]
 DEFAULT_1D_COLOR = "#1f77b4"
 
 
