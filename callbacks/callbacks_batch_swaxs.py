@@ -11,7 +11,11 @@ import numpy as np
 from dash import Input, Output, State, callback, no_update
 from dash.exceptions import PreventUpdate
 
-from utils.scattering_utils import build_integrator, energy_to_wavelength
+from utils.scattering_utils import (
+    build_integrator,
+    energy_to_wavelength,
+    fit2d_beam_center_to_poni_pixels,
+)
 from utils.batch_utils import (
     list_folder_images,
     filter_excluded,
@@ -269,16 +273,31 @@ def run_batch(
     else:
         wl_A = float(wavelength_A)
 
+    dist_m = float(distance_mm) * 1e-3
+    px_x_m = float(px_x_um) * 1e-6
+    px_y_m = float(px_y_um) * 1e-6
+    rot1_rad = np.deg2rad(float(rot1_deg or 0))
+    rot2_rad = np.deg2rad(float(rot2_deg or 0))
+    rot3_rad = np.deg2rad(float(rot3_deg or 0))
+
+    # bcx/bcy are the Fit2D-style (physical) beam centre, same as the
+    # Scattering 2D & 1D tab's fields they're read live from; convert to
+    # the PONI point the current tilt implies before building, matching
+    # run_integration()/run_cake() in callbacks_scattering_2d.py.
+    poni_x, poni_y = fit2d_beam_center_to_poni_pixels(
+        float(bcx), float(bcy), px_x_m, px_y_m, dist_m, rot1_rad, rot2_rad,
+    )
+
     ai = build_integrator(
-        detector_distance_m=float(distance_mm) * 1e-3,
+        detector_distance_m=dist_m,
         wavelength_m=wl_A * 1e-10,
-        beam_center_x=float(bcx),
-        beam_center_y=float(bcy),
-        pixel_size_x=float(px_x_um) * 1e-6,
-        pixel_size_y=float(px_y_um) * 1e-6,
-        rot1=np.deg2rad(float(rot1_deg or 0)),
-        rot2=np.deg2rad(float(rot2_deg or 0)),
-        rot3=np.deg2rad(float(rot3_deg or 0)),
+        beam_center_x=poni_x,
+        beam_center_y=poni_y,
+        pixel_size_x=px_x_m,
+        pixel_size_y=px_y_m,
+        rot1=rot1_rad,
+        rot2=rot2_rad,
+        rot3=rot3_rad,
     )
 
     is_log = bool(log_scale and "log" in log_scale)
@@ -407,16 +426,27 @@ def _run_resonant_batch(
         return 100, f"{total}/{total}", final_text, f"✔ Wrote {os.path.basename(out_path)}"
 
     # resonant_output_mode == "energy_series"
+    dist_m = float(distance_mm) * 1e-3
+    px_x_m = float(px_x_um) * 1e-6
+    px_y_m = float(px_y_um) * 1e-6
+    rot1_rad = np.deg2rad(float(rot1_deg or 0))
+    rot2_rad = np.deg2rad(float(rot2_deg or 0))
+    rot3_rad = np.deg2rad(float(rot3_deg or 0))
+
+    poni_x, poni_y = fit2d_beam_center_to_poni_pixels(
+        float(bcx), float(bcy), px_x_m, px_y_m, dist_m, rot1_rad, rot2_rad,
+    )
+
     ai = build_integrator(
-        detector_distance_m=float(distance_mm) * 1e-3,
+        detector_distance_m=dist_m,
         wavelength_m=1e-10,  # placeholder — overridden per file below
-        beam_center_x=float(bcx),
-        beam_center_y=float(bcy),
-        pixel_size_x=float(px_x_um) * 1e-6,
-        pixel_size_y=float(px_y_um) * 1e-6,
-        rot1=np.deg2rad(float(rot1_deg or 0)),
-        rot2=np.deg2rad(float(rot2_deg or 0)),
-        rot3=np.deg2rad(float(rot3_deg or 0)),
+        beam_center_x=poni_x,
+        beam_center_y=poni_y,
+        pixel_size_x=px_x_m,
+        pixel_size_y=px_y_m,
+        rot1=rot1_rad,
+        rot2=rot2_rad,
+        rot3=rot3_rad,
     )
 
     start_idx = max(0, int(start_idx or 0))
