@@ -181,6 +181,8 @@ _PROGRESS_OUTPUTS = [
         State("scat-azimuth-regions-store", "data"),
         State("scat-error-model", "value"),
         State("scat-polarization", "value"),
+        State("scat-file-mask-store", "data"),
+        State("scat-mask-invert", "value"),
         # Q Range
         State("scat-qrange-min", "value"),
         State("scat-qrange-max", "value"),
@@ -242,6 +244,7 @@ def run_batch(
     azimuth_regions,
     error_model,
     polarization_factor,
+    file_mask, file_mask_invert,
     q_range_min, q_range_max,
     colorscale,
     log_scale,
@@ -329,6 +332,7 @@ def run_batch(
                         display_qxy_min=gi_display_qxy_min, display_qxy_max=gi_display_qxy_max,
                         display_qz_min=gi_display_qz_min, display_qz_max=gi_display_qz_max,
                         colorscale=colorscale, log_scale=is_log,
+                        file_mask=file_mask, file_mask_invert=file_mask_invert,
                         output_dir=output_folder,
                     )
                 else:
@@ -339,6 +343,7 @@ def run_batch(
                         cbar_min=cbar_min, cbar_max=cbar_max,
                         polarization_factor=polarization_factor,
                         colorscale=colorscale, log_scale=is_log,
+                        file_mask=file_mask, file_mask_invert=file_mask_invert,
                         output_dir=output_folder,
                     )
             else:
@@ -355,6 +360,7 @@ def run_batch(
                         vert_regions=gi_vert_regions,
                         horiz_regions=gi_horiz_regions,
                         q_min=gi_qrange_min, q_max=gi_qrange_max,
+                        file_mask=file_mask, file_mask_invert=file_mask_invert,
                         output_dir=output_folder,
                     )
                 else:
@@ -367,6 +373,7 @@ def run_batch(
                         error_model=error_model or None,
                         q_min=q_range_min, q_max=q_range_max,
                         polarization_factor=polarization_factor,
+                        file_mask=file_mask, file_mask_invert=file_mask_invert,
                         output_dir=output_folder,
                     )
             log_lines.append(f"✔ {fname} → {os.path.basename(out_path)}")

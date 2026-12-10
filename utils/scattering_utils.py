@@ -201,6 +201,56 @@ def build_pixel_mask(
     return mask
 
 
+def decode_mask_upload(contents: str, filename: str) -> dict:
+    """
+    Decode an uploaded mask file (.npy, or .msk/.edf/any fabio format) into
+    a JSON-friendly store dict. Non-zero pixels are taken as True, exactly
+    as stored in the file; inversion is applied later (file_mask_from_store)
+    so toggling "Invert" never needs a re-upload.
+
+    The mask is bit-packed + base64 encoded (~1/8 byte per pixel) rather
+    than stored as a nested list, so a full Pilatus-sized mask stays small
+    in the browser store.
+    """
+    arr = decode_upload(contents, filename)
+    arr = np.asarray(arr)
+    if arr.ndim != 2:
+        raise ValueError(f"mask must be 2-D, got shape {arr.shape}")
+    m = arr != 0
+    return {
+        "filename": filename,
+        "shape": list(m.shape),
+        "bits": base64.b64encode(np.packbits(m, axis=None)).decode("ascii"),
+    }
+
+
+def file_mask_from_store(
+    store: dict | None,
+    invert,
+    shape: tuple[int, int],
+) -> np.ndarray:
+    """
+    Return the uploaded file mask as a boolean array (True = pixel is
+    INVALID / masked), ready to OR with the threshold / hot-pixel masks.
+
+    invert truthy -> the file uses True = good pixel, so flip it.
+    An empty/None store returns an all-False mask (no-op). Raises
+    ValueError if the mask shape doesn't match *shape*.
+    """
+    shape = tuple(shape)
+    if not store or "bits" not in store:
+        return np.zeros(shape, dtype=bool)
+    mshape = tuple(store["shape"])
+    if mshape != shape:
+        raise ValueError(
+            f"Mask file '{store.get('filename', '?')}' has shape "
+            f"{mshape[0]} × {mshape[1]}, but the image is {shape[0]} × {shape[1]}."
+        )
+    bits = np.frombuffer(base64.b64decode(store["bits"]), dtype=np.uint8)
+    m = np.unpackbits(bits, count=mshape[0] * mshape[1]).astype(bool).reshape(mshape)
+    return ~m if invert else m
+
+
 # ── Azimuthal integration ─────────────────────────────────────────────────────
 
 def fit2d_beam_center_to_poni_pixels(

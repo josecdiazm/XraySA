@@ -21,6 +21,8 @@ from utils.scattering_utils import (
     decode_upload,
     apply_threshold_mask,
     build_pixel_mask,
+    decode_mask_upload,
+    file_mask_from_store,
     build_integrator,
     fit2d_beam_center_to_poni_pixels,
     integrate_1d,
@@ -55,6 +57,7 @@ _UNIT_LABELS = {
 @callback(
     Output("scat-image-store", "data"),
     Output("scat-upload-status", "children"),
+    Output("scat-image-shape-store", "data"),
     Input("scat-upload", "contents"),
     State("scat-upload", "filename"),
     prevent_initial_call=True,
@@ -66,9 +69,62 @@ def store_uploaded_image(contents, filename):
     try:
         arr = decode_upload(contents, filename)
         # Serialise as nested list so it can live in a dcc.Store (JSON)
-        return arr.tolist(), f"✔ Loaded '{filename}'  ({arr.shape[0]} × {arr.shape[1]})"
+        return (arr.tolist(), f"✔ Loaded '{filename}'  ({arr.shape[0]} × {arr.shape[1]})",
+                list(arr.shape))
     except Exception as exc:
-        return no_update, f"✘ Error: {exc}"
+        return no_update, f"✘ Error: {exc}", no_update
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 1b. Mask file upload / clear, and its status line
+# ─────────────────────────────────────────────────────────────────────────────
+
+@callback(
+    Output("scat-file-mask-store", "data"),
+    Output("scat-mask-upload", "contents"),
+    Input("scat-mask-upload", "contents"),
+    Input("scat-mask-clear-btn", "n_clicks"),
+    State("scat-mask-upload", "filename"),
+    prevent_initial_call=True,
+)
+def load_or_clear_file_mask(contents, _clear_clicks, filename):
+    # contents is reset to None each time so the same file can be
+    # re-uploaded after "Clear mask" (dcc.Upload won't re-fire otherwise).
+    if ctx.triggered_id == "scat-mask-clear-btn":
+        return None, None
+    if contents is None:
+        raise PreventUpdate
+    try:
+        return decode_mask_upload(contents, filename), None
+    except Exception as exc:
+        # Kept in the store (no "bits") so the status line can show it;
+        # file_mask_from_store treats it as no mask.
+        return {"filename": filename, "error": str(exc)}, None
+
+
+@callback(
+    Output("scat-mask-status", "children"),
+    Input("scat-file-mask-store", "data"),
+    Input("scat-mask-invert", "value"),
+    Input("scat-image-shape-store", "data"),
+)
+def show_file_mask_status(store, invert, image_shape):
+    if not store:
+        return "No mask file loaded."
+    name = store.get("filename", "?")
+    if "error" in store:
+        return f"✘ Could not read '{name}': {store['error']}"
+    rows, cols = store["shape"]
+    m = file_mask_from_store(store, invert, (rows, cols))
+    pct = 100.0 * m.mean()
+    msg = f"✔ '{name}' ({rows} × {cols}) — masks {pct:.2f}% of pixels"
+    if invert:
+        msg += " (inverted)"
+    if pct > 50:
+        msg += ". ⚠ More than half masked: try toggling Invert."
+    if image_shape and tuple(image_shape) != (rows, cols):
+        msg += f". ✘ Image is {image_shape[0]} × {image_shape[1]}: shape mismatch."
+    return msg
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -88,10 +144,12 @@ def store_uploaded_image(contents, filename):
     Input("scat-show-beam-centre", "value"),
     Input("scat-bcx", "value"),
     Input("scat-bcy", "value"),
+    Input("scat-file-mask-store", "data"),
+    Input("scat-mask-invert", "value"),
     prevent_initial_call=True,
 )
 def render_2d_image(image_data, colorscale, log_scale, mask_low, mask_high, cbar_min, cbar_max,
-                     pixel_mask_regions, show_beam_centre, bcx, bcy):
+                     pixel_mask_regions, show_beam_centre, bcx, bcy, file_mask, file_mask_invert):
     if image_data is None:
         raise PreventUpdate
 
@@ -100,6 +158,10 @@ def render_2d_image(image_data, colorscale, log_scale, mask_low, mask_high, cbar
     # Apply threshold + hot-pixel mask — set masked pixels to NaN so they show as blank
     mask = apply_threshold_mask(arr, low=mask_low, high=mask_high)
     mask |= build_pixel_mask(arr.shape, pixel_mask_regions)
+    try:
+        mask |= file_mask_from_store(file_mask, file_mask_invert, arr.shape)
+    except ValueError as exc:
+        return _error_figure(f"Mask error: {exc}")
     display = arr.copy()
     display[mask] = np.nan
 
@@ -235,6 +297,8 @@ def render_2d_image(image_data, colorscale, log_scale, mask_low, mask_high, cbar
     State("scat-pixel-mask-store", "data"),
     State("scat-show-beam-centre", "value"),
     State("scat-polarization", "value"),
+    State("scat-file-mask-store", "data"),
+    State("scat-mask-invert", "value"),
     prevent_initial_call=True,
 )
 def run_integration(
@@ -258,6 +322,8 @@ def run_integration(
     pixel_mask_regions,
     show_beam_centre,
     polarization_factor,
+    file_mask,
+    file_mask_invert,
 ):
     if not n_clicks or image_data is None:
         raise PreventUpdate
@@ -309,6 +375,10 @@ def run_integration(
     # ── Mask ─────────────────────────────────────────────────────────────────
     mask = apply_threshold_mask(arr, low=mask_low, high=mask_high)
     mask |= build_pixel_mask(arr.shape, pixel_mask_regions)
+    try:
+        mask |= file_mask_from_store(file_mask, file_mask_invert, arr.shape)
+    except ValueError as exc:
+        return no_update, no_update, _error_figure(f"Mask error: {exc}")
 
     # ── 1-D integration — one curve per azimuthal region, or a single
     #    unrestricted (full-azimuth) integration when none are defined ────────
@@ -765,6 +835,8 @@ def render_qrange_fields(idx_store, q_data):
     State("scat-log-toggle", "value"),
     State("scat-pixel-mask-store", "data"),
     State("scat-polarization", "value"),
+    State("scat-file-mask-store", "data"),
+    State("scat-mask-invert", "value"),
     prevent_initial_call=True,
 )
 def run_cake(
@@ -779,6 +851,8 @@ def run_cake(
     colorscale, log_scale,
     pixel_mask_regions,
     polarization_factor,
+    file_mask,
+    file_mask_invert,
 ):
     if not n_clicks or image_data is None:
         raise PreventUpdate
@@ -824,6 +898,10 @@ def run_cake(
 
     mask = apply_threshold_mask(arr, low=mask_low, high=mask_high)
     mask |= build_pixel_mask(arr.shape, pixel_mask_regions)
+    try:
+        mask |= file_mask_from_store(file_mask, file_mask_invert, arr.shape)
+    except ValueError as exc:
+        return _error_figure(f"Mask error: {exc}")
 
     try:
         I2d, q_ax, chi_ax = integrate_2d(

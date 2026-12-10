@@ -18,6 +18,7 @@ from utils.scattering_utils import (
     integrate_2d_qxy,
     apply_threshold_mask,
     build_pixel_mask,
+    file_mask_from_store,
     build_fiber_integrator,
     integrate_2d_grazing_incidence,
     integrate_1d_grazing_incidence,
@@ -138,7 +139,8 @@ def write_multi_curve_csv(curves: list[dict], out_path: str, q_min=None, q_max=N
 
 def process_file_1d(file_path: str, ai, *, n_points, unit, mask_low, mask_high,
                      azimuth_regions=None, error_model, q_min=None, q_max=None,
-                     polarization_factor=None, output_dir: str) -> str:
+                     polarization_factor=None, file_mask=None, file_mask_invert=False,
+                     output_dir: str) -> str:
     """
     Integrate one file to a 1-D profile per azimuthal region (columns in
     one CSV), or a single unrestricted integration when azimuth_regions is
@@ -147,6 +149,7 @@ def process_file_1d(file_path: str, ai, *, n_points, unit, mask_low, mask_high,
     """
     arr = load_image_from_disk(file_path)
     mask = apply_threshold_mask(arr, low=mask_low, high=mask_high)
+    mask |= file_mask_from_store(file_mask, file_mask_invert, arr.shape)
 
     curves = []
     if azimuth_regions:
@@ -185,10 +188,12 @@ def process_file_1d(file_path: str, ai, *, n_points, unit, mask_low, mask_high,
 
 def process_file_2d_png(file_path: str, ai, *, n_points, mask_low, mask_high,
                          cbar_min=None, cbar_max=None, polarization_factor=None,
+                         file_mask=None, file_mask_invert=False,
                          colorscale, log_scale, output_dir: str) -> str:
     """Integrate one file to a qx/qy remapped image and save a PNG. Returns the output path."""
     arr = load_image_from_disk(file_path)
     mask = apply_threshold_mask(arr, low=mask_low, high=mask_high)
+    mask |= file_mask_from_store(file_mask, file_mask_invert, arr.shape)
 
     I_qxy, qx, qy = integrate_2d_qxy(arr, ai, n_points=n_points, mask=mask,
                                      polarization_factor=polarization_factor)
@@ -280,6 +285,7 @@ def process_file_2d_gi_png(file_path: str, ai, *,
                             cbar_min=None, cbar_max=None,
                             display_qxy_min=None, display_qxy_max=None,
                             display_qz_min=None, display_qz_max=None,
+                            file_mask=None, file_mask_invert=False,
                             colorscale, log_scale, output_dir: str) -> str:
     """
     Integrate one file to a grazing-incidence qxy/qz remapped image and
@@ -290,6 +296,7 @@ def process_file_2d_gi_png(file_path: str, ai, *,
     arr = load_image_from_disk(file_path)
     mask = apply_threshold_mask(arr, low=mask_low, high=mask_high)
     mask |= build_pixel_mask(arr.shape, pixel_mask_regions)
+    mask |= file_mask_from_store(file_mask, file_mask_invert, arr.shape)
 
     fi = build_fiber_integrator(ai)
     I2d, qxy, qz = integrate_2d_grazing_incidence(
@@ -395,7 +402,8 @@ def process_file_1d_gi_csv(file_path: str, ai, *,
                             n_ip, n_oop, n_points_1d,
                             mask_low, mask_high, pixel_mask_regions=None,
                             azimuth_regions=None, vert_regions=None, horiz_regions=None,
-                            q_min=None, q_max=None, output_dir: str) -> str:
+                            q_min=None, q_max=None,
+                            file_mask=None, file_mask_invert=False, output_dir: str) -> str:
     """
     Integrate one file's azimuthal + vertical + horizontal GI regions (or
     a single unrestricted azimuthal integration when none are defined) and
@@ -405,6 +413,7 @@ def process_file_1d_gi_csv(file_path: str, ai, *,
     arr = load_image_from_disk(file_path)
     mask = apply_threshold_mask(arr, low=mask_low, high=mask_high)
     mask |= build_pixel_mask(arr.shape, pixel_mask_regions)
+    mask |= file_mask_from_store(file_mask, file_mask_invert, arr.shape)
 
     fi = build_fiber_integrator(ai)
 

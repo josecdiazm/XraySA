@@ -19,6 +19,7 @@ import dash_bootstrap_components as dbc
 from utils.scattering_utils import (
     apply_threshold_mask,
     build_pixel_mask,
+    file_mask_from_store,
     build_integrator,
     build_fiber_integrator,
     integrate_1d,
@@ -299,6 +300,8 @@ def render_horiz_list(regions):
     State("scat-mask-low", "value"),
     State("scat-mask-high", "value"),
     State("scat-pixel-mask-store", "data"),
+    State("scat-file-mask-store", "data"),
+    State("scat-mask-invert", "value"),
     # Reused display options
     State("scat-colorscale-dropdown", "value"),
     State("scat-log-toggle", "value"),
@@ -329,7 +332,7 @@ def run_gi_integration(
     distance_mm, wl_or_e, wavelength_A, energy_keV,
     bcx, bcy, px_x_um, px_y_um,
     rot1_deg, rot2_deg, rot3_deg,
-    mask_low, mask_high, pixel_mask_regions,
+    mask_low, mask_high, pixel_mask_regions, file_mask, file_mask_invert,
     colorscale, log_scale, cbar_min, cbar_max, show_beam_centre,
     incident_angle_deg, tilt_angle_deg, sample_orientation, npt_ip, npt_oop,
     display_qxy_min, display_qxy_max, display_qz_min, display_qz_max,
@@ -369,6 +372,11 @@ def run_gi_integration(
 
     mask = apply_threshold_mask(arr, low=mask_low, high=mask_high)
     mask |= build_pixel_mask(arr.shape, pixel_mask_regions)
+    try:
+        mask |= file_mask_from_store(file_mask, file_mask_invert, arr.shape)
+    except ValueError as exc:
+        empty = error_figure(f"Mask error: {exc}")
+        return empty, {"curves": [], "notes": [f"Mask error: {exc}"]}
 
     incident_angle_rad = np.deg2rad(float(incident_angle_deg or 0))
     tilt_angle_rad = np.deg2rad(float(tilt_angle_deg or 0))

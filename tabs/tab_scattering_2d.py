@@ -355,6 +355,41 @@ def _wedge_section():
     )
 
 
+def _file_mask_section():
+    return _section(
+        "🧩 Mask file",
+        dcc.Upload(
+            id="scat-mask-upload",
+            children=html.Div(
+                ["Drag & drop or ", html.A("select a mask (.npy / .msk / .edf)")],
+                style={"textAlign": "center", "padding": "12px", "color": "#6c757d"},
+            ),
+            style={
+                "border": "2px dashed #ced4da",
+                "borderRadius": "6px",
+                "cursor": "pointer",
+                "marginBottom": "8px",
+            },
+            multiple=False,
+        ),
+        dcc.Checklist(
+            id="scat-mask-invert",
+            options=[{"label": " Invert mask (True = good pixel)", "value": "invert"}],
+            value=[],
+            inputStyle={"marginRight": "4px"},
+            style={"marginBottom": "6px"},
+        ),
+        dbc.Button("Clear mask", id="scat-mask-clear-btn", color="danger",
+                   outline=True, size="sm", className="mb-2"),
+        html.Div(id="scat-mask-status", style={"fontSize": "0.85rem", "color": "#495057"}),
+        html.Div(
+            "Non-zero = masked, as stored in the file. Combined (OR) with the "
+            "thresholds and hot-pixel regions. A good mask usually masks only a few %.",
+            style={"fontSize": "0.78rem", "color": "#6c757d", "marginTop": "4px"},
+        ),
+    )
+
+
 def _pixel_mask_section():
     return _section(
         "🎭 Hot Pixel Masking",
@@ -466,6 +501,8 @@ def layout():
             dcc.Store(id="scat-qrange-store"),    # currently applied q min/max
             dcc.Store(id="scat-qrange-idx-store"),  # {"min_idx", "max_idx"} into the current q array
             dcc.Store(id="scat-pixel-mask-store", data=[]),  # hot-pixel mask regions
+            dcc.Store(id="scat-file-mask-store"),  # uploaded mask file (bit-packed)
+            dcc.Store(id="scat-image-shape-store"),  # [rows, cols] of the loaded image
             dcc.Store(id="scat-azimuth-regions-store", data=[]),  # azimuthal wedge regions
             dcc.Download(id="scat-download"),
             
@@ -483,6 +520,7 @@ def layout():
                         _integration_section(),
                         _wedge_section(),
                         _q_range_section(),
+                        _file_mask_section(),
                         _pixel_mask_section(),
                         _display_section(),
                     ],
