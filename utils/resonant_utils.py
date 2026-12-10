@@ -11,7 +11,9 @@ import re
 import numpy as np
 
 from utils.batch_utils import list_folder_images, filter_excluded, load_image_from_disk
-from utils.scattering_utils import apply_threshold_mask, build_pixel_mask
+from utils.scattering_utils import (
+    apply_threshold_mask, build_pixel_mask, file_mask_from_store, MaskShapeError,
+)
 
 DEFAULT_ENERGY_PATTERN = r"_energy([\d.]+)_"
 
@@ -80,11 +82,14 @@ def compute_nexafs_series(
     mask_low=None,
     mask_high=None,
     pixel_mask_regions=None,
+    file_mask=None,
+    file_mask_invert=False,
     progress_cb=None,
 ) -> dict:
     """
-    Loop every entry, sum each ROI's intensity (threshold + hot-pixel
-    masking applied first), returning {"energies": [...], "roi_sums":
+    Loop every entry, sum each ROI's intensity (threshold + hot-pixel +
+    uploaded mask file applied first; a mask-file shape mismatch raises
+    MaskShapeError rather than being skipped like an unreadable file), returning {"energies": [...], "roi_sums":
     {name: [...]}} — the NEXAFS series shared by both the interactive
     Resonant Scattering plot and the Batch SWAXS XANES/NEXAFS export.
 
@@ -102,9 +107,14 @@ def compute_nexafs_series(
             arr = load_image_from_disk(os.path.join(folder_path, entry["filename"]))
             mask = apply_threshold_mask(arr, low=mask_low, high=mask_high)
             mask |= build_pixel_mask(arr.shape, pixel_mask_regions)
+            mask |= file_mask_from_store(file_mask, file_mask_invert, arr.shape)
             display = arr.copy()
             display[mask] = 0
             sums = compute_roi_sums(display, rois)
+        except MaskShapeError:
+            # Same mask for every file, so it would fail for all of them:
+            # stop with the message instead of returning all-None sums.
+            raise
         except Exception:
             sums = {name: None for name in roi_names}
 

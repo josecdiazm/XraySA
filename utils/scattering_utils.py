@@ -201,6 +201,15 @@ def build_pixel_mask(
     return mask
 
 
+class MaskShapeError(ValueError):
+    """
+    The uploaded mask file's shape doesn't match the image. A distinct
+    type so loops that skip unreadable files with a broad `except
+    Exception` (NEXAFS, energy series) can let it through instead of
+    silently producing empty results for every file.
+    """
+
+
 def decode_mask_upload(contents: str, filename: str) -> dict:
     """
     Decode an uploaded mask file (.npy, or .msk/.edf/any fabio format) into
@@ -242,7 +251,7 @@ def file_mask_from_store(
         return np.zeros(shape, dtype=bool)
     mshape = tuple(store["shape"])
     if mshape != shape:
-        raise ValueError(
+        raise MaskShapeError(
             f"Mask file '{store.get('filename', '?')}' has shape "
             f"{mshape[0]} × {mshape[1]}, but the image is {shape[0]} × {shape[1]}."
         )

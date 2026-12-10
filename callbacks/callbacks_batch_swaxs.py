@@ -15,6 +15,7 @@ from utils.scattering_utils import (
     build_integrator,
     energy_to_wavelength,
     fit2d_beam_center_to_poni_pixels,
+    MaskShapeError,
 )
 from utils.batch_utils import (
     list_folder_images,
@@ -273,6 +274,7 @@ def run_batch(
             reson_start_idx, reson_end_idx, reson_step,
             distance_mm, bcx, bcy, px_x_um, px_y_um, rot1_deg, rot2_deg, rot3_deg,
             n_pts, unit, mask_low, mask_high,
+            pixel_mask_regions, file_mask, file_mask_invert,
         )
 
     if not selected_files or not folder_path:
@@ -422,6 +424,7 @@ def _run_resonant_batch(
     start_idx, end_idx, step,
     distance_mm, bcx, bcy, px_x_um, px_y_um, rot1_deg, rot2_deg, rot3_deg,
     n_pts, unit, mask_low, mask_high,
+    pixel_mask_regions=None, file_mask=None, file_mask_invert=False,
 ):
     if not entries or not folder_path:
         return 0, "", "Load a folder on the Resonant Scattering tab first.", ""
@@ -438,11 +441,16 @@ def _run_resonant_batch(
             pct = int(i / total * 100)
             set_progress((pct, f"{i}/{total}", f"{i}/{total} files — elapsed {elapsed:.1f}s", ""))
 
-        nexafs_data = compute_nexafs_series(
-            entries, folder_path, rois,
-            mask_low=mask_low, mask_high=mask_high,
-            progress_cb=_progress,
-        )
+        try:
+            nexafs_data = compute_nexafs_series(
+                entries, folder_path, rois,
+                mask_low=mask_low, mask_high=mask_high,
+                pixel_mask_regions=pixel_mask_regions,
+                file_mask=file_mask, file_mask_invert=file_mask_invert,
+                progress_cb=_progress,
+            )
+        except MaskShapeError as exc:
+            return 0, "", f"✘ Mask error: {exc}", ""
         out_path = os.path.join(output_folder, "nexafs.csv")
         write_nexafs_csv(nexafs_data, out_path)
 
@@ -500,6 +508,8 @@ def _run_resonant_batch(
                 n_points=int(n_pts or 1000),
                 unit=unit or "q_A^-1",
                 mask_low=mask_low, mask_high=mask_high,
+                pixel_mask_regions=pixel_mask_regions,
+                file_mask=file_mask, file_mask_invert=file_mask_invert,
                 azimuth_range=az_range,
                 output_dir=output_folder,
             )

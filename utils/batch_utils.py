@@ -544,6 +544,7 @@ def process_file_1d_gi_csv(file_path: str, ai, *,
 
 def process_file_energy_series_1d(file_path: str, ai, *, energy_eV, n_points, unit,
                                    mask_low, mask_high, pixel_mask_regions=None,
+                                   file_mask=None, file_mask_invert=False,
                                    azimuth_range=None, output_dir: str) -> str:
     """
     Integrate one Resonant Scattering energy-series file to a single I(q)
@@ -560,6 +561,7 @@ def process_file_energy_series_1d(file_path: str, ai, *, energy_eV, n_points, un
 
     mask = apply_threshold_mask(arr, low=mask_low, high=mask_high)
     mask |= build_pixel_mask(arr.shape, pixel_mask_regions)
+    mask |= file_mask_from_store(file_mask, file_mask_invert, arr.shape)
 
     q, I, _sigma = integrate_1d(
         arr, ai,

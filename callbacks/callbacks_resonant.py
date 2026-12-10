@@ -27,6 +27,8 @@ from utils.batch_utils import load_image_from_disk
 from utils.scattering_utils import (
     apply_threshold_mask,
     build_pixel_mask,
+    file_mask_from_store,
+    MaskShapeError,
     build_integrator,
     fit2d_beam_center_to_poni_pixels,
     integrate_1d,
@@ -166,11 +168,14 @@ def populate_file_select(entries):
     Input("scat-show-beam-centre", "value"),
     Input("scat-bcx", "value"),
     Input("scat-bcy", "value"),
+    Input("scat-file-mask-store", "data"),
+    Input("scat-mask-invert", "value"),
     State("reson-folder-input", "value"),
     prevent_initial_call=True,
 )
 def render_2d_pixel(file_idx, entries, roi_regions, colorscale, log_scale, mask_low, mask_high,
-                     cbar_min, cbar_max, pixel_mask_regions, show_beam_centre, bcx, bcy, folder_path):
+                     cbar_min, cbar_max, pixel_mask_regions, show_beam_centre, bcx, bcy,
+                     file_mask, file_mask_invert, folder_path):
     if file_idx is None or not entries or not folder_path:
         raise PreventUpdate
 
@@ -182,6 +187,10 @@ def render_2d_pixel(file_idx, entries, roi_regions, colorscale, log_scale, mask_
 
     mask = apply_threshold_mask(arr, low=mask_low, high=mask_high)
     mask |= build_pixel_mask(arr.shape, pixel_mask_regions)
+    try:
+        mask |= file_mask_from_store(file_mask, file_mask_invert, arr.shape)
+    except MaskShapeError as exc:
+        return error_figure(f"Mask error: {exc}")
     display = arr.copy()
     display[mask] = np.nan
 
@@ -307,6 +316,8 @@ def render_2d_pixel(file_idx, entries, roi_regions, colorscale, log_scale, mask_
     State("scat-log-toggle", "value"),
     State("scat-show-beam-centre", "value"),
     State("scat-azimuth-regions-store", "data"),
+    State("scat-file-mask-store", "data"),
+    State("scat-mask-invert", "value"),
     prevent_initial_call=True,
 )
 def run_reson_integration(
@@ -316,6 +327,7 @@ def run_reson_integration(
     mask_low, mask_high, pixel_mask_regions,
     cbar_min, cbar_max, colorscale, log_scale, show_beam_centre,
     azimuth_regions,
+    file_mask, file_mask_invert,
 ):
     if not n_clicks or file_idx is None or not entries or not folder_path:
         raise PreventUpdate
@@ -356,6 +368,10 @@ def run_reson_integration(
 
     mask = apply_threshold_mask(arr, low=mask_low, high=mask_high)
     mask |= build_pixel_mask(arr.shape, pixel_mask_regions)
+    try:
+        mask |= file_mask_from_store(file_mask, file_mask_invert, arr.shape)
+    except MaskShapeError as exc:
+        return error_figure(f"Mask error: {exc}"), {}
 
     # ── q-space image ────────────────────────────────────────────────────────
     try:
@@ -832,13 +848,16 @@ _NEXAFS_PROGRESS_OUTPUTS = [
         State("scat-mask-low", "value"),
         State("scat-mask-high", "value"),
         State("scat-pixel-mask-store", "data"),
+        State("scat-file-mask-store", "data"),
+        State("scat-mask-invert", "value"),
     ],
     background=True,
     progress=_NEXAFS_PROGRESS_OUTPUTS,
     running=[(Output("reson-nexafs-btn", "disabled"), True, False)],
     prevent_initial_call=True,
 )
-def run_nexafs(set_progress, n_clicks, entries, folder_path, rois, mask_low, mask_high, pixel_mask_regions):
+def run_nexafs(set_progress, n_clicks, entries, folder_path, rois, mask_low, mask_high, pixel_mask_regions,
+               file_mask, file_mask_invert):
     if not n_clicks:
         raise PreventUpdate
     if not entries or not folder_path:
@@ -854,11 +873,15 @@ def run_nexafs(set_progress, n_clicks, entries, folder_path, rois, mask_low, mas
         pct = int(i / total * 100)
         set_progress((pct, f"{i}/{total}", f"{i}/{total} files — elapsed {elapsed:.1f}s"))
 
-    nexafs_data = compute_nexafs_series(
-        entries, folder_path, rois,
-        mask_low=mask_low, mask_high=mask_high, pixel_mask_regions=pixel_mask_regions,
-        progress_cb=_progress,
-    )
+    try:
+        nexafs_data = compute_nexafs_series(
+            entries, folder_path, rois,
+            mask_low=mask_low, mask_high=mask_high, pixel_mask_regions=pixel_mask_regions,
+            file_mask=file_mask, file_mask_invert=file_mask_invert,
+            progress_cb=_progress,
+        )
+    except MaskShapeError as exc:
+        return 0, "", f"✘ Mask error: {exc}", {}
 
     return 100, f"{total}/{total}", f"Done — {total} files in {time.time() - start:.1f}s", nexafs_data
 
@@ -949,6 +972,8 @@ _ENERGY_PROGRESS_OUTPUTS = [
         State("scat-mask-low", "value"),
         State("scat-mask-high", "value"),
         State("scat-pixel-mask-store", "data"),
+        State("scat-file-mask-store", "data"),
+        State("scat-mask-invert", "value"),
     ],
     background=True,
     progress=_ENERGY_PROGRESS_OUTPUTS,
@@ -960,6 +985,7 @@ def run_energy_series(
     start_idx, end_idx, step,
     distance_mm, bcx, bcy, px_x_um, px_y_um, rot1_deg, rot2_deg, rot3_deg,
     n_pts, unit, mask_low, mask_high, pixel_mask_regions,
+    file_mask, file_mask_invert,
 ):
     if not n_clicks:
         raise PreventUpdate
@@ -1012,6 +1038,7 @@ def run_energy_series(
 
             mask = apply_threshold_mask(arr, low=mask_low, high=mask_high)
             mask |= build_pixel_mask(arr.shape, pixel_mask_regions)
+            mask |= file_mask_from_store(file_mask, file_mask_invert, arr.shape)
 
             q, I, _sigma = integrate_1d(
                 arr, ai,
@@ -1021,6 +1048,10 @@ def run_energy_series(
                 azimuth_range=az_range,
             )
             curves.append({"q": q.tolist(), "I": I.tolist(), "energy": entry["energy"]})
+        except MaskShapeError as exc:
+            # Same mask for every file: stop with the message instead of
+            # silently skipping every file and returning an empty plot.
+            return 0, "", f"✘ Mask error: {exc}", {}
         except Exception:
             pass
 
