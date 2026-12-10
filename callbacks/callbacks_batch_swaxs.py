@@ -180,6 +180,7 @@ _PROGRESS_OUTPUTS = [
         State("scat-cbar-max", "value"),
         State("scat-azimuth-regions-store", "data"),
         State("scat-error-model", "value"),
+        State("scat-polarization", "value"),
         # Q Range
         State("scat-qrange-min", "value"),
         State("scat-qrange-max", "value"),
@@ -240,6 +241,7 @@ def run_batch(
     cbar_min, cbar_max,
     azimuth_regions,
     error_model,
+    polarization_factor,
     q_range_min, q_range_max,
     colorscale,
     log_scale,
@@ -335,6 +337,7 @@ def run_batch(
                         n_points=int(n_pts or 500),
                         mask_low=mask_low, mask_high=mask_high,
                         cbar_min=cbar_min, cbar_max=cbar_max,
+                        polarization_factor=polarization_factor,
                         colorscale=colorscale, log_scale=is_log,
                         output_dir=output_folder,
                     )
@@ -363,6 +366,7 @@ def run_batch(
                         azimuth_regions=azimuth_regions,
                         error_model=error_model or None,
                         q_min=q_range_min, q_max=q_range_max,
+                        polarization_factor=polarization_factor,
                         output_dir=output_folder,
                     )
             log_lines.append(f"✔ {fname} → {os.path.basename(out_path)}")

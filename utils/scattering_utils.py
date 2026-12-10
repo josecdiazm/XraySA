@@ -304,9 +304,13 @@ def integrate_1d(
     mask: np.ndarray | None = None,
     azimuth_range: tuple[float, float] | None = None,
     error_model: str | None = None,
+    polarization_factor: float | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray | None]:
     """
     Perform 1-D azimuthal integration.
+
+    polarization_factor : pyFAI polarization factor (-1..1; ~0.99 for a
+        horizontally polarized synchrotron beam). None = no correction.
 
     Returns
     -------
@@ -331,6 +335,8 @@ def integrate_1d(
         kwargs["azimuth_range"] = azimuth_range
     if error_model:
         kwargs["error_model"] = error_model
+    if polarization_factor is not None:
+        kwargs["polarization_factor"] = polarization_factor
 
     result = ai.integrate1d(data, **kwargs)
     q = result.radial
@@ -347,6 +353,7 @@ def integrate_2d(
     n_azimuth: int = 360,
     unit: str = "q_A^-1",
     mask: np.ndarray | None = None,
+    polarization_factor: float | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """
     Perform 2-D (q, chi) integration (cake plot).
@@ -366,6 +373,8 @@ def integrate_2d(
     )
     if mask is not None:
         kwargs["mask"] = mask.astype(np.int8)
+    if polarization_factor is not None:
+        kwargs["polarization_factor"] = polarization_factor
 
     result = ai.integrate2d(data, **kwargs)
     return result.intensity, result.radial, result.azimuthal
@@ -377,6 +386,7 @@ def integrate_2d_qxy(
     *,
     n_points: int = 500,
     mask: np.ndarray | None = None,
+    polarization_factor: float | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """
     Remap detector image onto a regular qx/qy grid using pyFAI.
@@ -400,6 +410,8 @@ def integrate_2d_qxy(
     )
     if mask is not None:
         kwargs["mask"] = mask.astype(np.int8)
+    if polarization_factor is not None:
+        kwargs["polarization_factor"] = polarization_factor
 
     result = ai.integrate2d(data, **kwargs)
 

@@ -220,6 +220,14 @@ def _integration_section():
             ),
         ], style=_ROW_STYLE),
 
+        # Polarization correction (blank = off). ~0.99 for a horizontally
+        # polarized synchrotron beam; matters at high q (PDF data).
+        html.Div([
+            _label("Polarization factor"),
+            dcc.Input(id="scat-polarization", type="number", placeholder="off (e.g. 0.99)",
+                      min=-1, max=1, step="any", debounce=True, style=_INPUT_STYLE),
+        ], style=_ROW_STYLE),
+
         # Action buttons
         html.Div([
             dbc.Button("Integrate 1-D", id="scat-integrate-btn", color="primary",

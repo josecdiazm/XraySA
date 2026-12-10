@@ -138,7 +138,7 @@ def write_multi_curve_csv(curves: list[dict], out_path: str, q_min=None, q_max=N
 
 def process_file_1d(file_path: str, ai, *, n_points, unit, mask_low, mask_high,
                      azimuth_regions=None, error_model, q_min=None, q_max=None,
-                     output_dir: str) -> str:
+                     polarization_factor=None, output_dir: str) -> str:
     """
     Integrate one file to a 1-D profile per azimuthal region (columns in
     one CSV), or a single unrestricted integration when azimuth_regions is
@@ -158,6 +158,7 @@ def process_file_1d(file_path: str, ai, *, n_points, unit, mask_low, mask_high,
                 mask=mask,
                 azimuth_range=(region["az_min"], region["az_max"]),
                 error_model=error_model,
+                polarization_factor=polarization_factor,
             )
             curves.append({
                 "x": q, "y": I, "sigma": sigma,
@@ -171,6 +172,7 @@ def process_file_1d(file_path: str, ai, *, n_points, unit, mask_low, mask_high,
             mask=mask,
             azimuth_range=None,
             error_model=error_model,
+            polarization_factor=polarization_factor,
         )
         curves.append({"x": q, "y": I, "sigma": sigma, "name": unit})
 
@@ -182,13 +184,14 @@ def process_file_1d(file_path: str, ai, *, n_points, unit, mask_low, mask_high,
 
 
 def process_file_2d_png(file_path: str, ai, *, n_points, mask_low, mask_high,
-                         cbar_min=None, cbar_max=None,
+                         cbar_min=None, cbar_max=None, polarization_factor=None,
                          colorscale, log_scale, output_dir: str) -> str:
     """Integrate one file to a qx/qy remapped image and save a PNG. Returns the output path."""
     arr = load_image_from_disk(file_path)
     mask = apply_threshold_mask(arr, low=mask_low, high=mask_high)
 
-    I_qxy, qx, qy = integrate_2d_qxy(arr, ai, n_points=n_points, mask=mask)
+    I_qxy, qx, qy = integrate_2d_qxy(arr, ai, n_points=n_points, mask=mask,
+                                     polarization_factor=polarization_factor)
 
     display = I_qxy.copy()
     if mask_low is not None or mask_high is not None:

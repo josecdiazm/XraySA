@@ -234,6 +234,7 @@ def render_2d_image(image_data, colorscale, log_scale, mask_low, mask_high, cbar
     State("scat-log-toggle", "value"),
     State("scat-pixel-mask-store", "data"),
     State("scat-show-beam-centre", "value"),
+    State("scat-polarization", "value"),
     prevent_initial_call=True,
 )
 def run_integration(
@@ -256,6 +257,7 @@ def run_integration(
     log_scale,
     pixel_mask_regions,
     show_beam_centre,
+    polarization_factor,
 ):
     if not n_clicks or image_data is None:
         raise PreventUpdate
@@ -321,6 +323,7 @@ def run_integration(
                     mask=mask,
                     azimuth_range=(region["az_min"], region["az_max"]),
                     error_model=error_model or None,
+                    polarization_factor=polarization_factor,
                 )
             except Exception as exc:
                 return no_update, no_update, _error_figure(f"Integration error: {exc}")
@@ -339,6 +342,7 @@ def run_integration(
                 mask=mask,
                 azimuth_range=None,
                 error_model=error_model or None,
+                polarization_factor=polarization_factor,
             )
         except Exception as exc:
             return no_update, no_update, _error_figure(f"Integration error: {exc}")
@@ -355,6 +359,7 @@ def run_integration(
             arr, ai,
             n_points=int(n_pts or 500),
             mask=mask,
+            polarization_factor=polarization_factor,
         )
     except Exception as exc:
         return no_update, no_update, _error_figure(f"Integrator error: {exc}")
@@ -759,6 +764,7 @@ def render_qrange_fields(idx_store, q_data):
     State("scat-colorscale-dropdown", "value"),
     State("scat-log-toggle", "value"),
     State("scat-pixel-mask-store", "data"),
+    State("scat-polarization", "value"),
     prevent_initial_call=True,
 )
 def run_cake(
@@ -772,6 +778,7 @@ def run_cake(
     cbar_min, cbar_max,
     colorscale, log_scale,
     pixel_mask_regions,
+    polarization_factor,
 ):
     if not n_clicks or image_data is None:
         raise PreventUpdate
@@ -825,6 +832,7 @@ def run_cake(
             n_azimuth=360,
             unit=unit or "q_A^-1",
             mask=mask,
+            polarization_factor=polarization_factor,
         )
     except Exception as exc:
         return _error_figure(f"Cake error: {exc}")
