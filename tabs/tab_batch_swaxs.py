@@ -123,6 +123,15 @@ def layout():
                                     ],
                                     value="1d",
                                 ),
+                                dcc.Checklist(
+                                    id="batch-chi-export",
+                                    options=[{"label": " Also write PDFgetX3 .chi files (1D, "
+                                                       "Scattering 2D & 1D integrator)",
+                                              "value": "chi"}],
+                                    value=[],
+                                    inputStyle={"marginRight": "4px"},
+                                    style={"marginTop": "6px", "fontSize": "0.9rem"},
+                                ),
                             ),
                             id="batch-mode-section",
                         ),

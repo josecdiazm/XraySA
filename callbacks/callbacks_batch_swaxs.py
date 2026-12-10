@@ -184,6 +184,8 @@ _PROGRESS_OUTPUTS = [
         State("scat-polarization", "value"),
         State("scat-file-mask-store", "data"),
         State("scat-mask-invert", "value"),
+        State("batch-chi-export", "value"),
+        State("scat-poni-upload", "filename"),
         # Q Range
         State("scat-qrange-min", "value"),
         State("scat-qrange-max", "value"),
@@ -247,6 +249,7 @@ def run_batch(
     error_model,
     polarization_factor,
     file_mask, file_mask_invert,
+    chi_export, poni_filename,
     q_range_min, q_range_max,
     colorscale,
     log_scale,
@@ -380,6 +383,10 @@ def run_batch(
                         q_min=q_range_min, q_max=q_range_max,
                         polarization_factor=polarization_factor,
                         file_mask=file_mask, file_mask_invert=file_mask_invert,
+                        chi_meta=(
+                            {"poni_file": poni_filename, "wavelength_A": wl_A}
+                            if chi_export and "chi" in chi_export else None
+                        ),
                         output_dir=output_folder,
                     )
             log_lines.append(f"✔ {fname} → {os.path.basename(out_path)}")

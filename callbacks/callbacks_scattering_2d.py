@@ -6,7 +6,7 @@ Dash callbacks for the 2-D scattering viewer / 1-D integrator panel.
 from __future__ import annotations
 import numpy as np
 import plotly.graph_objects as go
-from dash import Input, Output, State, ALL, callback, no_update, ctx, html
+from dash import Input, Output, State, ALL, callback, no_update, ctx, html, dcc
 from dash.exceptions import PreventUpdate
 import dash_bootstrap_components as dbc
 
@@ -23,6 +23,7 @@ from utils.scattering_utils import (
     build_pixel_mask,
     decode_mask_upload,
     file_mask_from_store,
+    format_chi,
     build_integrator,
     fit2d_beam_center_to_poni_pixels,
     integrate_1d,
@@ -299,6 +300,8 @@ def render_2d_image(image_data, colorscale, log_scale, mask_low, mask_high, cbar
     State("scat-polarization", "value"),
     State("scat-file-mask-store", "data"),
     State("scat-mask-invert", "value"),
+    State("scat-upload", "filename"),
+    State("scat-poni-upload", "filename"),
     prevent_initial_call=True,
 )
 def run_integration(
@@ -324,6 +327,8 @@ def run_integration(
     polarization_factor,
     file_mask,
     file_mask_invert,
+    image_filename,
+    poni_filename,
 ):
     if not n_clicks or image_data is None:
         raise PreventUpdate
@@ -531,7 +536,20 @@ def run_integration(
             hovertemplate="Beam centre<br>qx=0, qy=0<extra></extra>",
         ))
 
-    store_data = {"curves": curves, "unit": unit, "wavelength_A": wl_A}
+    # Settings this integration was made with, for the .chi export header
+    # (captured now, so later edits to the fields don't mislabel the data).
+    has_file_mask = bool(file_mask and "bits" in file_mask)
+    store_data = {
+        "curves": curves, "unit": unit, "wavelength_A": wl_A,
+        "meta": {
+            "source_image": image_filename,
+            "poni_file": poni_filename,
+            "polarization_factor": polarization_factor,
+            "mask_file": file_mask.get("filename") if has_file_mask else None,
+            "mask_inverted": bool(has_file_mask and file_mask_invert),
+            "npt": int(n_pts or 1000),
+        },
+    }
 
     return (
         store_data,
@@ -1003,6 +1021,48 @@ def download_csv(n_clicks, store):
     content = header + "\n" + "\n".join(rows)
 
     return dict(content=content, filename="integration_1d.csv", type="text/csv")
+
+
+@callback(
+    Output("scat-download-chi", "data"),
+    Input("scat-download-chi-btn", "n_clicks"),
+    State("scat-integration-store", "data"),
+    prevent_initial_call=True,
+)
+def download_chi(n_clicks, store):
+    """
+    PDFgetX3-friendly export: one .chi per curve. A single curve downloads
+    as <image>.chi; several azimuthal regions download as a .zip with one
+    .chi per region (PDFgetX3 reads one pattern per file).
+    """
+    if not n_clicks or not store or not store.get("curves"):
+        raise PreventUpdate
+
+    import re
+    import zipfile
+
+    meta = store.get("meta", {})
+    unit = store.get("unit", "q_A^-1")
+    stem = os.path.splitext(meta.get("source_image") or "integration_1d")[0]
+    curves = store["curves"]
+
+    def _text(curve):
+        return format_chi(
+            curve["q"], curve["I"], curve.get("sigma"),
+            unit=unit, wavelength_A=store.get("wavelength_A"),
+            region=curve.get("name") if len(curves) > 1 else None,
+            **meta,
+        )
+
+    if len(curves) == 1:
+        return dict(content=_text(curves[0]), filename=f"{stem}.chi", type="text/plain")
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for i, curve in enumerate(curves, start=1):
+            tag = re.sub(r"[^0-9A-Za-z.+-]+", "_", curve.get("name", f"region{i}")).strip("_")
+            zf.writestr(f"{stem}_{i:02d}_{tag}.chi", _text(curve))
+    return dcc.send_bytes(buf.getvalue(), f"{stem}_chi.zip")
 
 
 # ─────────────────────────────────────────────────────────────────────────────

@@ -575,6 +575,72 @@ def integrate_1d_grazing_incidence(
     return x, I
 
 
+# ── PDFgetX3-friendly export ──────────────────────────────────────────────────
+
+# pdfgetx3 --format value matching each integration unit
+CHI_DATAFORMAT = {"q_A^-1": "QA", "q_nm^-1": "Qnm", "2th_deg": "twotheta"}
+
+
+def format_chi(
+    x,
+    I,
+    sigma=None,
+    *,
+    unit: str,
+    npt: int | None = None,
+    poni_file: str | None = None,
+    polarization_factor: float | None = None,
+    mask_file: str | None = None,
+    mask_inverted: bool = False,
+    source_image: str | None = None,
+    region: str | None = None,
+    wavelength_A: float | None = None,
+) -> str:
+    """
+    Format one 1-D pattern as a PDFgetX3 / diffpy-readable .chi text:
+    '#'-commented 'key = value' header lines (diffpy
+    loadData(..., headers=True) returns them as a dict), then whitespace-separated columns
+    x  I  [sigma]. Rows with non-finite x or I are dropped (pyFAI can
+    return NaN for empty bins), since PDFgetX3 can't use them.
+    """
+    x = np.asarray(x, dtype=float)
+    I = np.asarray(I, dtype=float)
+    sig = np.asarray(sigma, dtype=float) if sigma is not None else None
+    keep = np.isfinite(x) & np.isfinite(I)
+    if sig is not None:
+        keep &= np.isfinite(sig)
+    x, I = x[keep], I[keep]
+    if sig is not None:
+        sig = sig[keep]
+
+    def _or_none(v):
+        return "none" if v in (None, "") else v
+
+    columns = "x I sigma" if sig is not None else "x I"
+    lines = [
+        "# 1-D azimuthal integration exported by XraySA (pyFAI)",
+        f"# source_image = {_or_none(source_image)}",
+        f"# poni_file = {_or_none(poni_file)}",
+        f"# polarization_factor = {_or_none(polarization_factor)}",
+        f"# mask_file = {_or_none(mask_file)}",
+        f"# mask_inverted = {bool(mask_file) and bool(mask_inverted)}",
+        f"# npt = {_or_none(npt)}",
+        f"# unit = {unit}",
+        f"# pdfgetx3_dataformat = {CHI_DATAFORMAT.get(unit, 'unknown')}",
+    ]
+    if wavelength_A is not None:
+        lines.append(f"# wavelength_A = {wavelength_A:.8g}")
+    if region:
+        lines.append(f"# region = {region}")
+    lines.append(f"# columns = {columns}")
+
+    if sig is not None:
+        body = [f"{a:.8e} {b:.8e} {c:.8e}" for a, b, c in zip(x, I, sig)]
+    else:
+        body = [f"{a:.8e} {b:.8e}" for a, b in zip(x, I)]
+    return "\n".join(lines + body) + "\n"
+
+
 # ── Unit conversion helpers ───────────────────────────────────────────────────
 
 def q_to_twotheta(q: np.ndarray, wavelength_A: float) -> np.ndarray:

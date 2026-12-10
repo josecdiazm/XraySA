@@ -235,7 +235,10 @@ def _integration_section():
             dbc.Button("Cake plot",     id="scat-cake-btn",      color="secondary",
                        size="sm", className="me-2"),
             dbc.Button("Download CSV",  id="scat-download-btn",  color="success",
-                       size="sm", outline=True),
+                       size="sm", outline=True, className="me-2"),
+            dbc.Button("Download .chi", id="scat-download-chi-btn", color="success",
+                       size="sm", outline=True,
+                       title="PDFgetX3/diffpy-readable 1-D pattern(s) with a '#' header"),
         ], style={"marginTop": "10px"}),
     )
 
@@ -505,6 +508,7 @@ def layout():
             dcc.Store(id="scat-image-shape-store"),  # [rows, cols] of the loaded image
             dcc.Store(id="scat-azimuth-regions-store", data=[]),  # azimuthal wedge regions
             dcc.Download(id="scat-download"),
+            dcc.Download(id="scat-download-chi"),
             
 
             html.Hr(style={"marginTop": "4px"}),

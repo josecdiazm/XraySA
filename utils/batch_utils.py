@@ -19,6 +19,7 @@ from utils.scattering_utils import (
     apply_threshold_mask,
     build_pixel_mask,
     file_mask_from_store,
+    format_chi,
     build_fiber_integrator,
     integrate_2d_grazing_incidence,
     integrate_1d_grazing_incidence,
@@ -140,7 +141,7 @@ def write_multi_curve_csv(curves: list[dict], out_path: str, q_min=None, q_max=N
 def process_file_1d(file_path: str, ai, *, n_points, unit, mask_low, mask_high,
                      pixel_mask_regions=None, azimuth_regions=None, error_model, q_min=None, q_max=None,
                      polarization_factor=None, file_mask=None, file_mask_invert=False,
-                     output_dir: str) -> str:
+                     chi_meta: dict | None = None, output_dir: str) -> str:
     """
     Integrate one file to a 1-D profile per azimuthal region (columns in
     one CSV), or a single unrestricted integration when azimuth_regions is
@@ -183,6 +184,36 @@ def process_file_1d(file_path: str, ai, *, n_points, unit, mask_low, mask_high,
     stem = os.path.splitext(os.path.basename(file_path))[0]
     out_path = os.path.join(output_dir, f"{stem}_1D.csv")
     write_multi_curve_csv(curves, out_path, q_min=q_min, q_max=q_max)
+
+    # Optional PDFgetX3-friendly export: one .chi per curve, same q range
+    # trim as the CSV. chi_meta carries header info (poni_file, npt, ...).
+    if chi_meta is not None:
+        has_mask = bool(file_mask and "bits" in file_mask)
+        for i, curve in enumerate(curves, start=1):
+            x = np.asarray(curve["x"], dtype=float)
+            y = np.asarray(curve["y"], dtype=float)
+            sig = curve["sigma"]
+            if q_min is not None and q_max is not None:
+                keep = (x >= q_min) & (x <= q_max)
+                x, y = x[keep], y[keep]
+                sig = np.asarray(sig)[keep] if sig is not None else None
+            if azimuth_regions:
+                region = azimuth_regions[i - 1]
+                chi_name = f"{stem}_az{region['az_min']:g}_{region['az_max']:g}.chi"
+            else:
+                chi_name = f"{stem}.chi"
+            with open(os.path.join(output_dir, chi_name), "w") as fh:
+                fh.write(format_chi(
+                    x, y, sig,
+                    unit=unit,
+                    npt=n_points,
+                    polarization_factor=polarization_factor,
+                    mask_file=file_mask.get("filename") if has_mask else None,
+                    mask_inverted=bool(has_mask and file_mask_invert),
+                    source_image=os.path.basename(file_path),
+                    region=curve["name"] if azimuth_regions else None,
+                    **chi_meta,
+                ))
 
     return out_path
 
