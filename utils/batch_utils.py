@@ -138,7 +138,7 @@ def write_multi_curve_csv(curves: list[dict], out_path: str, q_min=None, q_max=N
 
 
 def process_file_1d(file_path: str, ai, *, n_points, unit, mask_low, mask_high,
-                     azimuth_regions=None, error_model, q_min=None, q_max=None,
+                     pixel_mask_regions=None, azimuth_regions=None, error_model, q_min=None, q_max=None,
                      polarization_factor=None, file_mask=None, file_mask_invert=False,
                      output_dir: str) -> str:
     """
@@ -149,6 +149,7 @@ def process_file_1d(file_path: str, ai, *, n_points, unit, mask_low, mask_high,
     """
     arr = load_image_from_disk(file_path)
     mask = apply_threshold_mask(arr, low=mask_low, high=mask_high)
+    mask |= build_pixel_mask(arr.shape, pixel_mask_regions)
     mask |= file_mask_from_store(file_mask, file_mask_invert, arr.shape)
 
     curves = []
@@ -187,12 +188,13 @@ def process_file_1d(file_path: str, ai, *, n_points, unit, mask_low, mask_high,
 
 
 def process_file_2d_png(file_path: str, ai, *, n_points, mask_low, mask_high,
-                         cbar_min=None, cbar_max=None, polarization_factor=None,
+                         pixel_mask_regions=None, cbar_min=None, cbar_max=None, polarization_factor=None,
                          file_mask=None, file_mask_invert=False,
                          colorscale, log_scale, output_dir: str) -> str:
     """Integrate one file to a qx/qy remapped image and save a PNG. Returns the output path."""
     arr = load_image_from_disk(file_path)
     mask = apply_threshold_mask(arr, low=mask_low, high=mask_high)
+    mask |= build_pixel_mask(arr.shape, pixel_mask_regions)
     mask |= file_mask_from_store(file_mask, file_mask_invert, arr.shape)
 
     I_qxy, qx, qy = integrate_2d_qxy(arr, ai, n_points=n_points, mask=mask,
