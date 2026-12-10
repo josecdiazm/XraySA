@@ -21,6 +21,7 @@ from utils.scattering_utils import (
     build_pixel_mask,
     file_mask_from_store,
     build_integrator,
+    fit2d_beam_center_to_poni_pixels,
     build_fiber_integrator,
     integrate_1d,
     integrate_2d_grazing_incidence,
@@ -354,11 +355,20 @@ def run_gi_integration(
         wl_A = float(wavelength_A)
 
     try:
+        # bcx/bcy are the Fit2D-style (physical) beam centre, read live from
+        # the Scattering 2D & 1D tab; convert to the PONI point the current
+        # tilt implies before building, as run_integration() does.
+        poni_x, poni_y = fit2d_beam_center_to_poni_pixels(
+            float(bcx), float(bcy),
+            float(px_x_um) * 1e-6, float(px_y_um) * 1e-6,
+            float(distance_mm) * 1e-3,
+            np.deg2rad(float(rot1_deg or 0)), np.deg2rad(float(rot2_deg or 0)),
+        )
         ai = build_integrator(
             detector_distance_m=float(distance_mm) * 1e-3,
             wavelength_m=wl_A * 1e-10,
-            beam_center_x=float(bcx),
-            beam_center_y=float(bcy),
+            beam_center_x=poni_x,
+            beam_center_y=poni_y,
             pixel_size_x=float(px_x_um) * 1e-6,
             pixel_size_y=float(px_y_um) * 1e-6,
             rot1=np.deg2rad(float(rot1_deg or 0)),

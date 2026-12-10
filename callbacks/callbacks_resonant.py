@@ -28,6 +28,7 @@ from utils.scattering_utils import (
     apply_threshold_mask,
     build_pixel_mask,
     build_integrator,
+    fit2d_beam_center_to_poni_pixels,
     integrate_1d,
     integrate_2d_qxy,
     energy_to_wavelength,
@@ -328,11 +329,20 @@ def run_reson_integration(
         return error_figure(f"Error loading file: {exc}"), {}
 
     try:
+        # bcx/bcy are the Fit2D-style (physical) beam centre, read live from
+        # the Scattering 2D & 1D tab; convert to the PONI point the current
+        # tilt implies before building, as run_integration() does.
+        poni_x, poni_y = fit2d_beam_center_to_poni_pixels(
+            float(bcx), float(bcy),
+            float(px_x_um) * 1e-6, float(px_y_um) * 1e-6,
+            float(distance_mm) * 1e-3,
+            np.deg2rad(float(rot1_deg or 0)), np.deg2rad(float(rot2_deg or 0)),
+        )
         ai = build_integrator(
             detector_distance_m=float(distance_mm) * 1e-3,
             wavelength_m=1e-10,  # placeholder — overridden immediately below
-            beam_center_x=float(bcx),
-            beam_center_y=float(bcy),
+            beam_center_x=poni_x,
+            beam_center_y=poni_y,
             pixel_size_x=float(px_x_um) * 1e-6,
             pixel_size_y=float(px_y_um) * 1e-6,
             rot1=np.deg2rad(float(rot1_deg or 0)),
@@ -977,11 +987,20 @@ def run_energy_series(
         entry = entries[idx]
         try:
             arr = load_image_from_disk(os.path.join(folder_path, entry["filename"]))
+            # bcx/bcy are the Fit2D-style (physical) beam centre, read live from
+            # the Scattering 2D & 1D tab; convert to the PONI point the current
+            # tilt implies before building, as run_integration() does.
+            poni_x, poni_y = fit2d_beam_center_to_poni_pixels(
+                float(bcx), float(bcy),
+                float(px_x_um) * 1e-6, float(px_y_um) * 1e-6,
+                float(distance_mm) * 1e-3,
+                np.deg2rad(float(rot1_deg or 0)), np.deg2rad(float(rot2_deg or 0)),
+            )
             ai = build_integrator(
                 detector_distance_m=float(distance_mm) * 1e-3,
                 wavelength_m=1e-10,
-                beam_center_x=float(bcx),
-                beam_center_y=float(bcy),
+                beam_center_x=poni_x,
+                beam_center_y=poni_y,
                 pixel_size_x=float(px_x_um) * 1e-6,
                 pixel_size_y=float(px_y_um) * 1e-6,
                 rot1=np.deg2rad(float(rot1_deg or 0)),
