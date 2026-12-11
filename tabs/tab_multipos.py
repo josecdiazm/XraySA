@@ -112,6 +112,36 @@ def layout():
                                                  style={"fontSize": "0.85rem", "marginTop": "8px",
                                                         "whiteSpace": "pre-wrap"})),
                         ),
+
+                        _section(
+                            "🗂️ Stitch all samples in folder",
+                            html.Div(
+                                "Finds every position set of TIFF/EDF/CBF images in the Images folder (files whose names "
+                                "differ only in their pos<N> token) and stitches each with the masks, "
+                                "offsets and canvas above (position i ↔ pos<i>; the image dropdowns are "
+                                "ignored). Writes <sample>_sum.tiff (+ _coverage / _uncovered .npy) "
+                                "to the Output folder; sets with a missing or extra position are skipped.",
+                                style={**_HINT_STYLE, "marginTop": "0"},
+                            ),
+                            dcc.Checklist(
+                                id="mp-batch-recursive",
+                                options=[{"label": " Include subfolders (e.g. Data/<sample>/dark_sub)",
+                                          "value": "recursive"}],
+                                value=["recursive"],
+                                inputStyle={"marginRight": "4px"},
+                                style={"margin": "8px 0", "fontSize": "0.9rem"},
+                            ),
+                            dbc.Button("Stitch all samples", id="mp-batch-btn", color="primary",
+                                       size="sm"),
+                            dbc.Progress(id="mp-batch-progress", value=0, label="",
+                                         striped=True, animated=True, className="mt-2",
+                                         style={"height": "18px"}),
+                            html.Div(id="mp-batch-progress-text", style=_HINT_STYLE),
+                            html.Pre(id="mp-batch-log",
+                                     style={"fontSize": "0.75rem", "maxHeight": "260px",
+                                            "overflowY": "auto", "whiteSpace": "pre-wrap",
+                                            "marginTop": "6px"}),
+                        ),
                     ],
                     width=4,
                     style={"overflowY": "auto", "maxHeight": "92vh", "paddingRight": "8px"},

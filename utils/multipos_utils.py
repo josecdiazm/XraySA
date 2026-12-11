@@ -10,6 +10,9 @@ position covers a pixel).
 
 from __future__ import annotations
 
+import os
+import re
+
 import numpy as np
 
 try:
@@ -125,3 +128,128 @@ def write_float32_tiff(path: str, data: np.ndarray) -> None:
     if not HAS_FABIO:
         raise RuntimeError("fabio is not installed; cannot write TIFF.")
     fabio.tifimage.TifImage(data=np.asarray(data, dtype=np.float32)).write(path)
+
+
+# ── Folder batch: stitch every sample's position set ──────────────────────────
+
+# "pos<N>" token in a file name, e.g. "..._pilatus-1_pos0-dk_sub_image-00000.tiff".
+# Not preceded by a letter (so "compos1te" doesn't match) and followed by a
+# separator or the extension; the LAST such token in the name is used.
+_POS_TOKEN = re.compile(r"(?<![A-Za-z])pos(\d+)(?=[-_.])", re.IGNORECASE)
+# Trailing detector token dropped from the output name, matching the beamline's
+# "<sample>_<time>_<uid>_sum.tiff" naming (e.g. "_pilatus-1").
+_DETECTOR_SUFFIX = re.compile(r"_pilatus-\d+$", re.IGNORECASE)
+
+
+def _image_files(folder: str, recursive: bool, extensions) -> list[str]:
+    if recursive:
+        found = []
+        for root, dirs, files in os.walk(folder):
+            dirs.sort()
+            found += [os.path.join(root, f) for f in sorted(files)
+                      if f.lower().endswith(extensions) and not f.startswith(".")]
+        return found
+    return [os.path.join(folder, f) for f in sorted(os.listdir(folder))
+            if f.lower().endswith(extensions) and not f.startswith(".")
+            and os.path.isfile(os.path.join(folder, f))]
+
+
+def group_position_sets(paths: list[str]) -> dict[tuple[str, str], dict[int, str]]:
+    """
+    Group image paths into per-sample position sets: files in the same folder
+    whose names are identical apart from their "pos<N>" token belong together.
+    Returns {(folder, output_stem): {N: path}}; files without a pos token are
+    ignored.
+    """
+    groups: dict[tuple[str, str], dict[int, list[str]]] = {}
+    for path in paths:
+        name = os.path.basename(path)
+        matches = list(_POS_TOKEN.finditer(name))
+        if not matches:
+            continue
+        m = matches[-1]
+        stem = _DETECTOR_SUFFIX.sub("", name[:m.start()].rstrip("_-"))
+        key_name = name[:m.start()] + "pos#" + name[m.end():]
+        key = (os.path.dirname(path), key_name, stem)
+        groups.setdefault(key, {}).setdefault(int(m.group(1)), []).append(path)
+    out = {}
+    for (folder, _key_name, stem), by_pos in groups.items():
+        out.setdefault((folder, stem), {})
+        for pos, files in by_pos.items():
+            out[(folder, stem)][pos] = files[0] if len(files) == 1 else files
+    return out
+
+
+def stitch_folder(
+    folder: str,
+    *,
+    recursive: bool,
+    masks: list[np.ndarray | None],
+    offsets: list[tuple[int, int]],
+    canvas_shape: tuple[int, int] | None,
+    output_folder: str,
+    load_image,
+    # Detector-image formats only: .npy is left out on purpose, since sample
+    # folders also hold per-position .npy masks (e.g. "..._pos0-mask-1.npy")
+    # that would otherwise form look-alike "sets".
+    extensions=(".tif", ".tiff", ".edf", ".cbf"),
+    suffix: str = "_sum",
+    progress_cb=None,
+) -> list[str]:
+    """
+    Stitch every position set found in *folder* (optionally its subfolders).
+    Position i uses masks[i] / offsets[i]; a set is stitched only if it has
+    exactly positions 0..N-1, otherwise it is skipped with a message. Writes
+    <stem><suffix>.tiff, <stem><suffix>_coverage.npy and
+    <stem><suffix>_uncovered.npy per set into *output_folder*.
+
+    Returns log lines ("✔ ..." / "✘ ..."). progress_cb(i, total, log) is
+    called after each set.
+    """
+    if not folder or not os.path.isdir(folder):
+        raise FileNotFoundError(f"Folder not found: {folder}")
+    n = len(offsets)
+    expected = set(range(n))
+    sets = group_position_sets(_image_files(folder, recursive, extensions))
+    if not sets:
+        raise ValueError("No files with a 'pos<N>' token found in the folder.")
+
+    # Output-name collisions (same stem from different folders/sets) are
+    # refused rather than silently overwriting each other.
+    stems: dict[str, int] = {}
+    for (_f, stem) in sets:
+        stems[stem] = stems.get(stem, 0) + 1
+
+    log: list[str] = []
+    items = sorted(sets.items(), key=lambda kv: (kv[0][0], kv[0][1]))
+    total = len(items)
+    for i, ((sub, stem), by_pos) in enumerate(items, start=1):
+        where = os.path.relpath(sub, folder)
+        label = stem if where == "." else f"{where}/{stem}"
+        found = set(by_pos)
+        if stems[stem] > 1:
+            log.append(f"✘ {label}: another set in the folder has the same output name; skipped")
+        elif any(isinstance(v, list) for v in by_pos.values()):
+            dup = sorted(p for p, v in by_pos.items() if isinstance(v, list))
+            log.append(f"✘ {label}: more than one file for pos{', pos'.join(map(str, dup))}; skipped")
+        elif found != expected:
+            parts = []
+            if expected - found:
+                parts.append("missing pos" + ", pos".join(map(str, sorted(expected - found))))
+            if found - expected:
+                parts.append("unexpected pos" + ", pos".join(map(str, sorted(found - expected))))
+            log.append(f"✘ {label}: {'; '.join(parts)}; skipped")
+        else:
+            try:
+                images = [load_image(by_pos[p]) for p in range(n)]
+                stitched, coverage = stitch_canvas(images, masks, offsets, canvas_shape)
+                base = os.path.join(output_folder, f"{stem}{suffix}")
+                write_float32_tiff(base + ".tiff", stitched)
+                np.save(base + "_coverage.npy", coverage)
+                np.save(base + "_uncovered.npy", coverage == 0)
+                log.append(f"✔ {label} → {stem}{suffix}.tiff")
+            except Exception as exc:
+                log.append(f"✘ {label}: {exc}")
+        if progress_cb is not None:
+            progress_cb(i, total, log)
+    return log

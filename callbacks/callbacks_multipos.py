@@ -5,6 +5,7 @@ Dash callbacks for the Multi-position tab (canvas stitch).
 from __future__ import annotations
 
 import os
+import time
 
 import numpy as np
 import plotly.graph_objects as go
@@ -13,7 +14,7 @@ from dash.exceptions import PreventUpdate
 
 from callbacks._shared import register_folder_browse_callback, error_figure
 from utils.batch_utils import list_folder_images, load_image_from_disk
-from utils.multipos_utils import stitch_canvas, load_mask_file, write_float32_tiff
+from utils.multipos_utils import stitch_canvas, stitch_folder, load_mask_file, write_float32_tiff
 from utils.scattering_utils import power_of_ten_ticks
 
 _MASK_EXTENSIONS = (".npy", ".msk", ".edf")
@@ -228,3 +229,75 @@ def run_stitch(n_clicks, data_folder, mask_folder, imgs, masks, rows, cols,
     fig_cov = _heatmap(coverage, "Coverage (number of positions per pixel)",
                        log=False, colorscale="Greys", colorbar_title="N")
     return status, fig_img, fig_cov
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 4.  Stitch every position set in a folder (background job)
+# ─────────────────────────────────────────────────────────────────────────────
+
+_BATCH_PROGRESS = [
+    Output("mp-batch-progress", "value"),
+    Output("mp-batch-progress", "label"),
+    Output("mp-batch-progress-text", "children"),
+    Output("mp-batch-log", "children"),
+]
+
+
+@callback(
+    output=_BATCH_PROGRESS,
+    inputs=Input("mp-batch-btn", "n_clicks"),
+    state=[
+        State("mp-data-folder", "value"),
+        State("mp-batch-recursive", "value"),
+        State("mp-mask-folder", "value"),
+        State({"type": "mp-mask", "index": ALL}, "value"),
+        State({"type": "mp-row", "index": ALL}, "value"),
+        State({"type": "mp-col", "index": ALL}, "value"),
+        State("mp-canvas-rows", "value"),
+        State("mp-canvas-cols", "value"),
+        State("mp-output-folder", "value"),
+    ],
+    background=True,
+    progress=_BATCH_PROGRESS,
+    running=[(Output("mp-batch-btn", "disabled"), True, False)],
+    prevent_initial_call=True,
+)
+def run_stitch_folder(set_progress, n_clicks, data_folder, recursive, mask_folder, masks,
+                      rows, cols, canvas_rows, canvas_cols, output_folder):
+    if not n_clicks:
+        raise PreventUpdate
+    if not output_folder or not os.path.isdir(output_folder):
+        return 0, "", "✘ Choose an existing output folder.", ""
+    if (canvas_rows is None) != (canvas_cols is None):
+        return 0, "", "✘ Set both canvas Rows and Cols, or leave both blank (auto).", ""
+    try:
+        mask_arrays = [
+            load_mask_file(os.path.join(mask_folder, m)) if m else None for m in (masks or [])
+        ]
+    except Exception as exc:
+        return 0, "", f"✘ Could not load a mask: {exc}", ""
+
+    start = time.time()
+
+    def _progress(i, total, log):
+        set_progress((int(100 * i / total), f"{i}/{total}",
+                      f"{i}/{total} sets — elapsed {time.time() - start:.1f}s", "\n".join(log)))
+
+    try:
+        log = stitch_folder(
+            data_folder,
+            recursive=bool(recursive and "recursive" in recursive),
+            masks=mask_arrays,
+            offsets=list(zip(rows, cols)),
+            canvas_shape=(canvas_rows, canvas_cols) if canvas_rows is not None else None,
+            output_folder=output_folder,
+            load_image=load_image_from_disk,
+            progress_cb=_progress,
+        )
+    except Exception as exc:
+        return 0, "", f"✘ {exc}", ""
+
+    n_ok = sum(line.startswith("✔") for line in log)
+    n_skip = len(log) - n_ok
+    summary = f"Done — {n_ok} stitched, {n_skip} skipped, in {time.time() - start:.1f}s"
+    return 100, f"{len(log)}/{len(log)}", summary, "\n".join(log)
