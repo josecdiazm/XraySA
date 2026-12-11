@@ -1,0 +1,133 @@
+"""
+Dash layout for the Multi-position tab: combine detector images taken
+with the detector at several positions (e.g. shifted to fill Pilatus
+module gaps).
+
+Canvas stitch: place each position's image on a common pixel canvas at
+an integer (row, col) offset and average the unmasked pixels; writes a
+float32 TIFF plus a coverage-count .npy.
+"""
+
+from dash import dcc, html
+import dash_bootstrap_components as dbc
+
+from tabs._shared import folder_picker
+
+_SECTION_STYLE = {
+    "backgroundColor": "#f8f9fa",
+    "borderRadius": "6px",
+    "padding": "14px 18px",
+    "marginBottom": "16px",
+}
+_HINT_STYLE = {"fontSize": "0.8rem", "color": "#6c757d", "marginTop": "6px"}
+
+
+def _section(title, *children):
+    return html.Div(
+        [html.H6(title, style={"marginBottom": "12px", "color": "#495057"}), *children],
+        style=_SECTION_STYLE,
+    )
+
+
+def layout():
+    return dbc.Container(
+        fluid=True,
+        children=[
+            dcc.Store(id="mp-files-store", data={"images": [], "masks": []}),
+
+            html.P(
+                "Combine detector images taken at several detector positions. "
+                "Canvas stitch places each image on a common pixel canvas at an "
+                "integer (row, col) offset and averages the unmasked pixels "
+                "(0 where no position covers a pixel).",
+                style={"color": "#6c757d"},
+            ),
+            html.Hr(style={"marginTop": "4px"}),
+
+            dbc.Row([
+                # ── Left column: controls ─────────────────────────────────
+                dbc.Col(
+                    [
+                        _section(
+                            "📁 Folders",
+                            html.Div("Images", style={"fontSize": "0.85rem", "marginBottom": "4px"}),
+                            folder_picker("mp-data-folder", "/path/to/images"),
+                            html.Div("Masks (.npy / .msk / .edf)",
+                                     style={"fontSize": "0.85rem", "margin": "8px 0 4px"}),
+                            folder_picker("mp-mask-folder", "/path/to/masks"),
+                            dbc.Button("Load folders", id="mp-load-btn", color="primary",
+                                       size="sm", className="mt-2"),
+                            html.Div(id="mp-load-status", style=_HINT_STYLE),
+                        ),
+
+                        _section(
+                            "📍 Positions",
+                            html.Div([
+                                html.Span("Number of positions", style={"marginRight": "8px"}),
+                                dcc.Input(id="mp-npos", type="number", value=3, min=1, max=8,
+                                          step=1, style={"width": "70px", "marginRight": "10px"}),
+                                dbc.Button("28-ID Pilatus 3-pos preset", id="mp-preset-btn",
+                                           color="secondary", outline=True, size="sm",
+                                           title="3 positions, offsets (54,54)/(0,0)/(27,27), canvas "
+                                                 "1733 × 1529, masks pos0→Mask_pos1_ext_BS.npy, "
+                                                 "pos1→Mask_pos2…, pos2→Mask_pos3… (from stitch_pilatus.py)"),
+                            ], style={"marginBottom": "10px"}),
+                            html.Div(id="mp-positions"),
+                            html.Div(
+                                "Masks: non-zero = bad pixel. Offsets are the canvas "
+                                "(row, col) of each image's top-left pixel.",
+                                style=_HINT_STYLE,
+                            ),
+                        ),
+
+                        _section(
+                            "🧩 Canvas",
+                            html.Div([
+                                html.Span("Rows", style={"marginRight": "6px"}),
+                                dcc.Input(id="mp-canvas-rows", type="number", placeholder="auto",
+                                          min=1, step=1, style={"width": "90px", "marginRight": "14px"}),
+                                html.Span("Cols", style={"marginRight": "6px"}),
+                                dcc.Input(id="mp-canvas-cols", type="number", placeholder="auto",
+                                          min=1, step=1, style={"width": "90px"}),
+                            ]),
+                            html.Div("Blank = smallest canvas holding every image at its offset.",
+                                     style=_HINT_STYLE),
+                        ),
+
+                        _section(
+                            "💾 Output",
+                            folder_picker("mp-output-folder", "/path/to/output"),
+                            html.Div([
+                                html.Span("File name", style={"marginRight": "8px"}),
+                                dcc.Input(id="mp-output-stem", type="text", value="stitched",
+                                          style={"width": "220px"}),
+                            ], style={"marginTop": "8px"}),
+                            html.Div("Writes <name>.tiff (float32), <name>_coverage.npy "
+                                     "(positions per pixel) and <name>_uncovered.npy (True where "
+                                     "no position covers; OR it with the stitched-image mask).",
+                                     style=_HINT_STYLE),
+                            dbc.Button("Stitch", id="mp-stitch-btn", color="primary",
+                                       size="sm", className="mt-2"),
+                            dcc.Loading(html.Div(id="mp-stitch-status",
+                                                 style={"fontSize": "0.85rem", "marginTop": "8px",
+                                                        "whiteSpace": "pre-wrap"})),
+                        ),
+                    ],
+                    width=4,
+                    style={"overflowY": "auto", "maxHeight": "92vh", "paddingRight": "8px"},
+                ),
+
+                # ── Right column: previews ────────────────────────────────
+                dbc.Col(
+                    [
+                        dcc.Graph(id="mp-stitched-graph", style={"height": "520px"}),
+                        dcc.Graph(id="mp-coverage-graph", style={"height": "420px"}),
+                    ],
+                    width=8,
+                ),
+            ]),
+        ],
+    )
+
+
+layout = layout()

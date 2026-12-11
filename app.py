@@ -8,6 +8,7 @@ from dash import dcc, html
 # ── Tab layouts ───────────────────────────────────────────────────────────────
 from tabs.tab_ptable import layout as ptable_layout
 from tabs.tab_transmission import layout as transmission_layout
+from tabs.tab_multipos import layout as multipos_layout
 from tabs.tab_scattering_2d import layout as scattering_layout
 from tabs.tab_resonant import layout as resonant_layout
 from tabs.tab_gisaxs import layout as gisaxs_layout
@@ -22,6 +23,7 @@ import callbacks.callbacks_batch_swaxs
 import callbacks.callbacks_merging
 import callbacks.callbacks_gisaxs
 import callbacks.callbacks_resonant
+import callbacks.callbacks_multipos
 
 # ── Background callback manager (for batch progress) ──────────────────────────
 _cache = diskcache.Cache("./cache")
@@ -54,6 +56,7 @@ app.layout = dbc.Container(
             children=[
                 dbc.Tab(label="PTable",                      tab_id="tab-ptable",       children=ptable_layout),
                 dbc.Tab(label="XAS Calculations",            tab_id="tab-transmission", children=transmission_layout),
+                dbc.Tab(label="Multi-position",              tab_id="tab-multipos",     children=multipos_layout),
                 dbc.Tab(label="Scattering 2D & 1D",          tab_id="tab-scattering",   children=scattering_layout),
                 dbc.Tab(label="Grazing Incidence (GI-SWAXS)",tab_id="tab-gisaxs",       children=gisaxs_layout),
                 dbc.Tab(label="Resonant Scattering",         tab_id="tab-resonant",     children=resonant_layout),
