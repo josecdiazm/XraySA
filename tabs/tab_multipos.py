@@ -22,6 +22,18 @@ _SECTION_STYLE = {
 _HINT_STYLE = {"fontSize": "0.8rem", "color": "#6c757d", "marginTop": "6px"}
 
 
+def _drop_zone(upload_id, text):
+    """Multi-file drag & drop styled like the Scattering 2D & 1D uploads."""
+    return dcc.Upload(
+        id=upload_id,
+        children=html.Div(["Drag & drop or ", html.A(text)],
+                          style={"textAlign": "center", "padding": "12px", "color": "#6c757d"}),
+        style={"border": "2px dashed #ced4da", "borderRadius": "6px",
+               "cursor": "pointer", "marginTop": "6px"},
+        multiple=True,
+    )
+
+
 def _section(title, *children):
     return html.Div(
         [html.H6(title, style={"marginBottom": "12px", "color": "#495057"}), *children],
@@ -34,6 +46,9 @@ def layout():
         fluid=True,
         children=[
             dcc.Store(id="mp-files-store", data={"images": [], "masks": []}),
+            # Temp folders holding the dropped images / masks.
+            dcc.Store(id="mp-data-folder"),
+            dcc.Store(id="mp-mask-folder"),
 
             html.P(
                 "Combine detector images taken at several detector positions. "
@@ -49,14 +64,15 @@ def layout():
                 dbc.Col(
                     [
                         _section(
-                            "📁 Folders",
-                            html.Div("Images", style={"fontSize": "0.85rem", "marginBottom": "4px"}),
-                            folder_picker("mp-data-folder", "/path/to/images"),
+                            "📂 Files",
+                            html.Div("Images (one sample's positions)",
+                                     style={"fontSize": "0.85rem", "marginBottom": "4px"}),
+                            _drop_zone("mp-img-upload", "select image files"),
                             html.Div("Masks (.npy / .msk / .edf)",
                                      style={"fontSize": "0.85rem", "margin": "8px 0 4px"}),
-                            folder_picker("mp-mask-folder", "/path/to/masks"),
-                            dbc.Button("Load folders", id="mp-load-btn", color="primary",
-                                       size="sm", className="mt-2"),
+                            _drop_zone("mp-mask-upload", "select mask files"),
+                            html.Div("A new drop replaces the previous images (or masks).",
+                                     style=_HINT_STYLE),
                             html.Div(id="mp-load-status", style=_HINT_STYLE),
                         ),
 
@@ -116,13 +132,14 @@ def layout():
                         _section(
                             "🗂️ Stitch all samples in folder",
                             html.Div(
-                                "Finds every position set of TIFF/EDF/CBF images in the Images folder (files whose names "
-                                "differ only in their pos<N> token) and stitches each with the masks, "
+                                "Finds every position set of TIFF/EDF/CBF images in this folder (files whose names "
+                                "differ only in their pos<N> token) and stitches each with the dropped masks, "
                                 "offsets and canvas above (position i ↔ pos<i>; the image dropdowns are "
                                 "ignored). Writes <sample>_sum.tiff (+ _coverage / _uncovered .npy) "
                                 "to the Output folder; sets with a missing or extra position are skipped.",
-                                style={**_HINT_STYLE, "marginTop": "0"},
+                                style={**_HINT_STYLE, "marginTop": "0", "marginBottom": "8px"},
                             ),
+                            folder_picker("mp-batch-folder", "/path/to/Data"),
                             dcc.Checklist(
                                 id="mp-batch-recursive",
                                 options=[{"label": " Include subfolders (e.g. Data/<sample>/dark_sub)",

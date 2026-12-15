@@ -12,8 +12,8 @@ import plotly.graph_objects as go
 from dash import Input, Output, State, ALL, callback, ctx, dcc, html, no_update
 from dash.exceptions import PreventUpdate
 
-from callbacks._shared import register_folder_browse_callback, error_figure
-from utils.batch_utils import list_folder_images, load_image_from_disk
+from callbacks._shared import register_folder_browse_callback, error_figure, stage_dropped_files
+from utils.batch_utils import IMAGE_EXTENSIONS, list_folder_images, load_image_from_disk
 from utils.multipos_utils import stitch_canvas, stitch_folder, load_mask_file, write_float32_tiff
 from utils.scattering_utils import power_of_ten_ticks
 
@@ -28,29 +28,22 @@ _PRESET_28ID = {
 }
 _PREVIEW_STEP = 2   # display-only downsampling of the preview heatmaps
 
-for _id in ("mp-data-folder", "mp-mask-folder", "mp-output-folder"):
+for _id in ("mp-batch-folder", "mp-output-folder"):
     register_folder_browse_callback(_id)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# 1.  Scan the image and mask folders
+# 1.  Dropped images and masks
 # ─────────────────────────────────────────────────────────────────────────────
 
-@callback(
-    Output("mp-files-store", "data"),
-    Output("mp-load-status", "children"),
-    Input("mp-load-btn", "n_clicks"),
-    State("mp-data-folder", "value"),
-    State("mp-mask-folder", "value"),
-    prevent_initial_call=True,
-)
-def load_folders(n_clicks, data_folder, mask_folder):
-    if not n_clicks:
-        raise PreventUpdate
-    try:
-        images = list_folder_images(data_folder)
-    except Exception as exc:
-        return no_update, f"✘ Images: {exc}"
+def _scan(data_folder, mask_folder):
+    """(files store, status) for the two temp folders of dropped files."""
+    images = []
+    if data_folder:
+        try:
+            images = list_folder_images(data_folder)
+        except Exception as exc:
+            return no_update, f"✘ Images: {exc}"
     masks = []
     if mask_folder:
         if not os.path.isdir(mask_folder):
@@ -61,6 +54,48 @@ def load_folders(n_clicks, data_folder, mask_folder):
         )
     return ({"images": images, "masks": masks},
             f"✔ {len(images)} image(s), {len(masks)} mask file(s)")
+
+
+# Dropped files are staged in a temp folder (replacing the previous drop's,
+# kept in mp-data-folder / mp-mask-folder), and both folders are re-scanned,
+# so Stitch reads them like any folder. Stitch all samples scans its own
+# folder (mp-batch-folder) and uses the dropped masks.
+
+def _register_drop(kind, upload_id, folder_store, extensions):
+    @callback(
+        Output(folder_store, "data"),
+        Output("mp-files-store", "data", allow_duplicate=True),
+        Output("mp-load-status", "children", allow_duplicate=True),
+        Output(upload_id, "contents"),
+        Input(upload_id, "contents"),
+        State(upload_id, "filename"),
+        State("mp-data-folder", "data"),
+        State("mp-mask-folder", "data"),
+        prevent_initial_call=True,
+    )
+    def dropped(contents_list, filenames, data_folder, mask_folder):
+        if not contents_list:
+            raise PreventUpdate
+        keep = [(c, f) for c, f in zip(contents_list, filenames) if f.lower().endswith(extensions)]
+        skipped = len(contents_list) - len(keep)
+        if not keep:
+            return (no_update, no_update,
+                    f"✘ None of the {len(contents_list)} dropped file(s) were {kind} "
+                    f"({', '.join(extensions)}).", None)
+        prev_tempdir = data_folder if kind == "images" else mask_folder
+        tempdir = stage_dropped_files([c for c, _ in keep], [f for _, f in keep],
+                                      prev_tempdir, prefix=f"xraysa_mp_{kind}_")
+        if kind == "images":
+            data_folder = tempdir
+        else:
+            mask_folder = tempdir
+        store, status = _scan(data_folder, mask_folder)
+        note = f"  ({skipped} other file(s) ignored)" if skipped else ""
+        return tempdir, store, f"{status}{note}", None
+
+
+_register_drop("images", "mp-img-upload", "mp-data-folder", IMAGE_EXTENSIONS)
+_register_drop("masks", "mp-mask-upload", "mp-mask-folder", _MASK_EXTENSIONS)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -161,8 +196,8 @@ def _heatmap(z, title, *, log, colorscale, colorbar_title):
     Output("mp-stitched-graph", "figure"),
     Output("mp-coverage-graph", "figure"),
     Input("mp-stitch-btn", "n_clicks"),
-    State("mp-data-folder", "value"),
-    State("mp-mask-folder", "value"),
+    State("mp-data-folder", "data"),
+    State("mp-mask-folder", "data"),
     State({"type": "mp-img", "index": ALL}, "value"),
     State({"type": "mp-mask", "index": ALL}, "value"),
     State({"type": "mp-row", "index": ALL}, "value"),
@@ -247,9 +282,9 @@ _BATCH_PROGRESS = [
     output=_BATCH_PROGRESS,
     inputs=Input("mp-batch-btn", "n_clicks"),
     state=[
-        State("mp-data-folder", "value"),
+        State("mp-batch-folder", "value"),
         State("mp-batch-recursive", "value"),
-        State("mp-mask-folder", "value"),
+        State("mp-mask-folder", "data"),
         State({"type": "mp-mask", "index": ALL}, "value"),
         State({"type": "mp-row", "index": ALL}, "value"),
         State({"type": "mp-col", "index": ALL}, "value"),
@@ -268,8 +303,12 @@ def run_stitch_folder(set_progress, n_clicks, data_folder, recursive, mask_folde
         raise PreventUpdate
     if not output_folder or not os.path.isdir(output_folder):
         return 0, "", "✘ Choose an existing output folder.", ""
+    if not data_folder or not os.path.isdir(data_folder):
+        return 0, "", "✘ Choose the folder to scan (e.g. Data).", ""
     if (canvas_rows is None) != (canvas_cols is None):
         return 0, "", "✘ Set both canvas Rows and Cols, or leave both blank (auto).", ""
+    if any(masks or []) and not mask_folder:
+        return 0, "", "✘ Drop the mask files first (Files section).", ""
     try:
         mask_arrays = [
             load_mask_file(os.path.join(mask_folder, m)) if m else None for m in (masks or [])
