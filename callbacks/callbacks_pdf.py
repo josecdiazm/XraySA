@@ -1,0 +1,262 @@
+"""
+Dash callbacks for the PDF Reduction tab (diffpy.pdfgetx / PDFgetX3).
+
+Every plot update reruns the full reduction from the uploaded texts
+(milliseconds for a few thousand points), and Save reruns it once more
+with an output folder, so what is written is exactly what is shown.
+"""
+
+from __future__ import annotations
+
+import base64
+import os
+
+import plotly.graph_objects as go
+from dash import Input, Output, State, callback, ctx, no_update
+from dash.exceptions import PreventUpdate
+
+from callbacks._shared import register_folder_browse_callback, error_figure
+from tabs.tab_pdf import FIELD_PARAMS, SLIDER_PARAMS
+from utils.pdf_utils import (
+    DATAFORMATS, HAS_PDFGETX, PDFReductionError, inspect_chi, reduce_pdf,
+)
+
+_PARAM_KEYS = [p[0] for p in SLIDER_PARAMS] + FIELD_PARAMS
+_COLORS = {"raw": "#1f77b4", "bg": "#ff7f0e", "sub": "#2ca02c", "curve": "#1f77b4"}
+
+
+def _decode(contents: str) -> str:
+    _type, b64 = contents.split(",", 1)
+    return base64.b64decode(b64).decode("utf-8", errors="replace")
+
+
+def _blank(message: str) -> go.Figure:
+    fig = go.Figure()
+    fig.add_annotation(text=message, xref="paper", yref="paper", x=0.5, y=0.5,
+                       showarrow=False, font=dict(size=13, color="#6c757d"))
+    fig.update_layout(xaxis_visible=False, yaxis_visible=False, template="plotly_white",
+                      margin=dict(l=10, r=10, t=30, b=10))
+    return fig
+
+
+def _figure(title, xlabel, ylabel, uirev):
+    fig = go.Figure()
+    fig.update_layout(
+        title=dict(text=title, x=0.5, font=dict(size=14)),
+        xaxis_title=xlabel, yaxis_title=ylabel, template="plotly_white",
+        margin=dict(l=60, r=15, t=40, b=45), uirevision=uirev,
+        legend=dict(x=0.98, y=0.98, xanchor="right", font=dict(size=10),
+                    bgcolor="rgba(255,255,255,0.6)"),
+    )
+    return fig
+
+
+def _vline(fig, x, text, dash="dash", color="#888"):
+    fig.add_vline(x=x, line=dict(color=color, width=1, dash=dash),
+                  annotation_text=text, annotation_position="top",
+                  annotation_font=dict(size=9, color=color))
+
+
+def _params(values, composition, dataformat) -> dict:
+    p = dict(zip(_PARAM_KEYS, values))
+    p["composition"] = composition
+    p["dataformat"] = dataformat
+    return p
+
+
+def _reduce(sample, background, params, **kwargs):
+    return reduce_pdf(
+        sample["text"], sample["name"], params,
+        background_text=background["text"] if background else None,
+        background_name=background["name"] if background else None,
+        **kwargs,
+    )
+
+
+if HAS_PDFGETX:
+    register_folder_browse_callback("pdf-output-folder")
+
+    # ─────────────────────────────────────────────────────────────────────
+    # 1.  Uploads
+    # ─────────────────────────────────────────────────────────────────────
+
+    @callback(
+        Output("pdf-sample-store", "data"),
+        Output("pdf-sample-status", "children"),
+        Output("pdf-output-stem", "value"),
+        Output("pdf-dataformat", "value"),
+        Output("pdf-qmax-slider", "max"),
+        Output("pdf-qmaxinst-slider", "max"),
+        Input("pdf-sample-upload", "contents"),
+        State("pdf-sample-upload", "filename"),
+        prevent_initial_call=True,
+    )
+    def load_sample(contents, filename):
+        if not contents:
+            raise PreventUpdate
+        try:
+            text = _decode(contents)
+            info = inspect_chi(text)
+        except (ValueError, PDFReductionError) as exc:
+            return None, f"✘ {filename}: {exc}", no_update, no_update, no_update, no_update
+        fmt = info["dataformat"]
+        note = ""
+        if fmt and fmt not in DATAFORMATS:
+            note = (f" ⚠ header says {fmt}; this tab takes Q data, so export the "
+                    f"integration in q (Å⁻¹ or nm⁻¹).")
+            fmt = no_update
+        elif fmt is None:
+            fmt = no_update
+        qmax_A = info["xmax"] / (10.0 if fmt == "Qnm" else 1.0)
+        slider_max = round(max(qmax_A, 1.5), 2)
+        status = (f"✔ {filename}: {info['n']} points, x = {info['xmin']:.3g}–"
+                  f"{info['xmax']:.4g}{note}")
+        return ({"name": filename, "text": text}, status,
+                os.path.splitext(filename)[0], fmt, slider_max, slider_max)
+
+    @callback(
+        Output("pdf-bg-store", "data"),
+        Output("pdf-bg-status", "children"),
+        Output("pdf-bg-upload", "contents"),
+        Input("pdf-bg-upload", "contents"),
+        Input("pdf-bg-clear-btn", "n_clicks"),
+        State("pdf-bg-upload", "filename"),
+        prevent_initial_call=True,
+    )
+    def load_background(contents, _clear, filename):
+        if ctx.triggered_id == "pdf-bg-clear-btn":
+            return None, "", None
+        if not contents:
+            raise PreventUpdate
+        try:
+            text = _decode(contents)
+            info = inspect_chi(text)
+        except (ValueError, PDFReductionError) as exc:
+            return None, f"✘ {filename}: {exc}", None
+        return ({"name": filename, "text": text},
+                f"✔ {filename}: {info['n']} points, x = {info['xmin']:.3g}–{info['xmax']:.4g}",
+                None)
+
+    # ─────────────────────────────────────────────────────────────────────
+    # 2.  Slider <-> number box, one pair per live parameter
+    # ─────────────────────────────────────────────────────────────────────
+
+    def _register_sync(key):
+        @callback(
+            Output(f"pdf-{key}", "value"),
+            Output(f"pdf-{key}-slider", "value"),
+            Input(f"pdf-{key}", "value"),
+            Input(f"pdf-{key}-slider", "value"),
+            prevent_initial_call=True,
+        )
+        def sync(box, slider):
+            if ctx.triggered_id == f"pdf-{key}-slider":
+                return slider, no_update
+            if box is None:
+                raise PreventUpdate
+            return no_update, box
+
+    for _key, *_ in SLIDER_PARAMS:
+        _register_sync(_key)
+
+    # ─────────────────────────────────────────────────────────────────────
+    # 3.  Live reduction and plots
+    # ─────────────────────────────────────────────────────────────────────
+
+    @callback(
+        Output("pdf-iq-graph", "figure"),
+        Output("pdf-sq-graph", "figure"),
+        Output("pdf-fq-graph", "figure"),
+        Output("pdf-gr-graph", "figure"),
+        Output("pdf-status", "children"),
+        Input("pdf-sample-store", "data"),
+        Input("pdf-bg-store", "data"),
+        Input("pdf-composition", "value"),
+        Input("pdf-dataformat", "value"),
+        *[Input(f"pdf-{k}", "value") for k in _PARAM_KEYS],
+    )
+    def update_reduction(sample, background, composition, dataformat, *values):
+        if not sample:
+            blank = _blank("Load a sample .chi")
+            return blank, blank, blank, blank, ""
+        params = _params(values, composition, dataformat)
+        try:
+            res = _reduce(sample, background, params)
+        except PDFReductionError as exc:
+            err = error_figure(str(exc))
+            return err, err, err, err, f"✘ {exc}"
+
+        uirev = sample["name"]
+        q_unit = "Q (nm⁻¹)" if dataformat == "Qnm" else "Q (Å⁻¹)"
+        to_x = (lambda q: q * 10.0) if dataformat == "Qnm" else (lambda q: q)
+
+        # I(Q): raw sample, scaled background, and their difference (what
+        # pdfgetx normalizes), with the Q windows marked.
+        fig_iq = _figure("I(Q)", q_unit, "Intensity (a.u.)", uirev)
+        fig_iq.add_scatter(x=res["raw"][0], y=res["raw"][1], name=sample["name"],
+                           mode="lines", line=dict(color=_COLORS["raw"], width=1.2))
+        if res["background"] is not None:
+            fig_iq.add_scatter(x=res["background"][0], y=res["background"][1],
+                               name=f"{float(params['bgscale']):g} × {background['name']}",
+                               mode="lines", line=dict(color=_COLORS["bg"], width=1.2))
+            fig_iq.add_scatter(x=res["iq"][0], y=res["iq"][1], name="sample − background",
+                               mode="lines", line=dict(color=_COLORS["sub"], width=1))
+        _vline(fig_iq, to_x(float(params["qmin"])), "qmin")
+        _vline(fig_iq, to_x(float(params["qmax"])), "qmax")
+        _vline(fig_iq, to_x(float(params["qmaxinst"])), "qmaxinst", dash="dot")
+
+        fig_sq = _figure("S(Q)", "Q (Å⁻¹)", "S(Q)", uirev)
+        fig_sq.add_scatter(x=res["sq"][0], y=res["sq"][1], mode="lines", name="S(Q)",
+                           line=dict(color=_COLORS["curve"], width=1.2), showlegend=False)
+        fig_sq.add_hline(y=1, line=dict(color="#aaa", width=1, dash="dot"))
+        _vline(fig_sq, float(params["qmax"]), "qmax")
+
+        fig_fq = _figure("F(Q)", "Q (Å⁻¹)", "F(Q) (Å⁻¹)", uirev)
+        fig_fq.add_scatter(x=res["fq"][0], y=res["fq"][1], mode="lines", name="F(Q)",
+                           line=dict(color=_COLORS["curve"], width=1.2), showlegend=False)
+        fig_fq.add_hline(y=0, line=dict(color="#aaa", width=1, dash="dot"))
+        _vline(fig_fq, float(params["qmax"]), "qmax")
+
+        fig_gr = _figure("G(r)", "r (Å)", "G(r) (Å⁻²)", uirev)
+        fig_gr.add_scatter(x=res["gr"][0], y=res["gr"][1], mode="lines", name="G(r)",
+                           line=dict(color=_COLORS["curve"], width=1.2), showlegend=False)
+        fig_gr.add_hline(y=0, line=dict(color="#aaa", width=1, dash="dot"))
+
+        bg_txt = (f", background {background['name']} × {float(params['bgscale']):g}"
+                  if background else ", no background")
+        status = (f"✔ {sample['name']}{bg_txt}: composition {composition}, "
+                  f"Q {params['qmin']}–{params['qmax']} (inst {params['qmaxinst']}), "
+                  f"rpoly {params['rpoly']}, {len(res['gr'][0])} r points")
+        return fig_iq, fig_sq, fig_fq, fig_gr, status
+
+    # ─────────────────────────────────────────────────────────────────────
+    # 4.  Save
+    # ─────────────────────────────────────────────────────────────────────
+
+    @callback(
+        Output("pdf-save-status", "children"),
+        Input("pdf-save-btn", "n_clicks"),
+        State("pdf-sample-store", "data"),
+        State("pdf-bg-store", "data"),
+        State("pdf-composition", "value"),
+        State("pdf-dataformat", "value"),
+        State("pdf-output-folder", "value"),
+        State("pdf-output-stem", "value"),
+        *[State(f"pdf-{k}", "value") for k in _PARAM_KEYS],
+        prevent_initial_call=True,
+    )
+    def save_reduction(n_clicks, sample, background, composition, dataformat,
+                       output_folder, stem, *values):
+        if not n_clicks:
+            raise PreventUpdate
+        if not sample:
+            return "✘ Load a sample .chi first."
+        if not output_folder:
+            return "✘ Choose an output folder."
+        try:
+            res = _reduce(sample, background, _params(values, composition, dataformat),
+                          output_dir=output_folder, stem=stem)
+        except PDFReductionError as exc:
+            return f"✘ {exc}"
+        names = ", ".join(os.path.basename(p) for p in res["written"])
+        return f"✔ Wrote {names}\n   to {output_folder}"

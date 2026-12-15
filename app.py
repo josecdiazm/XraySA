@@ -14,6 +14,7 @@ from tabs.tab_resonant import layout as resonant_layout
 from tabs.tab_gisaxs import layout as gisaxs_layout
 from tabs.tab_batch_swaxs import layout as batch_swaxs_layout
 from tabs.tab_merging import layout as merging_layout
+from tabs.tab_pdf import layout as pdf_layout
 
 # ── Register callbacks ────────────────────────────────────────────────────────
 import callbacks.callbacks_scattering_2d
@@ -24,6 +25,7 @@ import callbacks.callbacks_merging
 import callbacks.callbacks_gisaxs
 import callbacks.callbacks_resonant
 import callbacks.callbacks_multipos
+import callbacks.callbacks_pdf
 
 # ── Background callback manager (for batch progress) ──────────────────────────
 _cache = diskcache.Cache("./cache")
@@ -62,6 +64,7 @@ app.layout = dbc.Container(
                 dbc.Tab(label="Resonant Scattering",         tab_id="tab-resonant",     children=resonant_layout),
                 dbc.Tab(label="Batch SWAXS",                 tab_id="tab-batch-swaxs",  children=batch_swaxs_layout),
                 dbc.Tab(label="SWAXS Merging",                tab_id="tab-merging",      children=merging_layout),
+                dbc.Tab(label="PDF Reduction",                tab_id="tab-pdf",          children=pdf_layout),
             ],
         ),
     ],

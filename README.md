@@ -14,6 +14,7 @@ X-ray Scattering Analysis Tools — a Dash web app for reducing and analyzing fi
 | **Resonant Scattering** | Load a folder of detector images spanning an energy series (energy parsed from each filename); per-file 2-D/1-D preview with the wavelength overridden from that file's own energy, an ROI accumulator on the pixel-space image, a background NEXAFS job (ROI intensity vs. energy), and a background energy-colored 1-D overlay across the whole series |
 | **Batch SWAXS** | Run 1-D and/or 2-D q-space processing over a whole folder of detector images in the background (with a live progress bar); choose either the Scattering 2D & 1D (azimuthal) or Grazing Incidence (fiber) integrator, reusing that tab's geometry/regions |
 | **SWAXS Merging** | Average multiple integrated profiles and merge/splice two averaged profiles together |
+| **PDF Reduction** | One sample's 1-D pattern (e.g. an XraySA <code>.chi</code>) to I(Q), S(Q), F(Q) and G(r) with diffpy.pdfgetx (PDFgetX3, x-ray mode): optional background with scale, composition, qmin/qmax/qmaxinst, rpoly and r grid; live sliders for bgscale, qmax, qmaxinst and rpoly; saves <code>.iq/.sq/.fq/.gr</code> identical to the <code>pdfgetx3</code> command line plus a <code>.cfg</code> with every setting. Needs diffpy.pdfgetx installed separately (see below) |
 
 ## Setup
 
@@ -38,6 +39,14 @@ python -m venv venv
 .\venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 ```
+
+**Optional: PDF Reduction tab.** It needs diffpy.pdfgetx (PDFgetX3), which is free for academic research but licensed separately and not part of XraySA or `requirements.txt`. Request it at <https://www.diffpy.org/products/pdfgetx.html>, then, with the venv active, install the wheel for your Python into it:
+
+```bash
+pip install --find-links=/path/to/pdfgetx-wheels diffpy_pdfgetx
+```
+
+Without it, the tab shows these instructions and the rest of the app works as usual.
 
 Notes for Windows:
 - If `Activate.ps1` fails because script execution is disabled, run

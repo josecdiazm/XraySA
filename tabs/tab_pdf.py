@@ -1,0 +1,199 @@
+"""
+Dash layout for the PDF Reduction tab: one sample .chi (plus an optional
+background .chi) -> I(Q), S(Q), F(Q), G(r) through diffpy.pdfgetx (the
+PDFgetX3 library). diffpy.pdfgetx is licensed separately and installed
+by the user; without it the tab only shows how to get it.
+"""
+
+from dash import dcc, html
+import dash_bootstrap_components as dbc
+
+from tabs._shared import folder_picker
+from utils.pdf_utils import DATAFORMATS, DEFAULTS, HAS_PDFGETX, PDFGETX_VERSION
+
+_SECTION_STYLE = {
+    "backgroundColor": "#f8f9fa",
+    "borderRadius": "6px",
+    "padding": "14px 18px",
+    "marginBottom": "16px",
+}
+_HINT_STYLE = {"fontSize": "0.8rem", "color": "#6c757d", "marginTop": "6px"}
+_UPLOAD_STYLE = {
+    "borderWidth": "1px", "borderStyle": "dashed", "borderRadius": "6px",
+    "textAlign": "center", "padding": "10px", "cursor": "pointer",
+    "fontSize": "0.85rem", "backgroundColor": "white",
+}
+
+# (key, label, slider min, slider max, slider step) for the live sliders.
+# qmax / qmaxinst slider maxima follow the loaded data's Q range.
+SLIDER_PARAMS = [
+    ("bgscale",  "bgscale",  0.0, 2.0, 0.005),
+    ("qmax",     "qmax",     1.0, 30.0, 0.05),
+    ("qmaxinst", "qmaxinst", 1.0, 30.0, 0.05),
+    ("rpoly",    "rpoly",    0.3, 3.0, 0.05),
+]
+FIELD_PARAMS = ["qmin", "rmin", "rmax", "rstep"]
+
+
+def _section(title, *children):
+    return html.Div(
+        [html.H6(title, style={"marginBottom": "12px", "color": "#495057"}), *children],
+        style=_SECTION_STYLE,
+    )
+
+
+def _slider_row(key, label, lo, hi, step):
+    return html.Div([
+        html.Div([
+            html.Span(label, style={"width": "80px", "display": "inline-block",
+                                    "fontSize": "0.9rem"}),
+            dcc.Input(id=f"pdf-{key}", type="number", value=DEFAULTS[key], step="any",
+                      debounce=True, style={"width": "90px"}),
+        ]),
+        dcc.Slider(id=f"pdf-{key}-slider", min=lo, max=hi, step=step, value=DEFAULTS[key],
+                   marks=None, updatemode="drag",
+                   tooltip={"placement": "bottom", "always_visible": False}),
+    ], style={"marginBottom": "6px"})
+
+
+def _field(key):
+    return html.Div([
+        html.Span(key, style={"width": "60px", "display": "inline-block", "fontSize": "0.9rem"}),
+        dcc.Input(id=f"pdf-{key}", type="number", value=DEFAULTS[key], step="any",
+                  debounce=True, style={"width": "80px"}),
+    ], style={"display": "inline-block", "marginRight": "14px", "marginBottom": "6px"})
+
+
+def _missing_notice():
+    return dbc.Alert([
+        html.H6("diffpy.pdfgetx is not installed", className="alert-heading"),
+        html.P(
+            "This tab runs PDFgetX3's library, diffpy.pdfgetx, which is free for "
+            "academic research but licensed separately (not part of XraySA). "
+            "Request it at diffpy.org/products/pdfgetx.html, then install the wheel "
+            "into the Python environment that runs this app:",
+            style={"marginBottom": "6px"},
+        ),
+        html.Code("pip install --find-links=<download folder> diffpy_pdfgetx"),
+        html.P("and restart the app.", style={"marginTop": "6px", "marginBottom": "0"}),
+    ], color="warning")
+
+
+def layout():
+    if not HAS_PDFGETX:
+        return dbc.Container(fluid=True, children=[html.Div(_missing_notice(),
+                                                            style={"marginTop": "16px"})])
+
+    graph = lambda gid: dcc.Graph(id=gid, style={"height": "380px"})
+    return dbc.Container(
+        fluid=True,
+        children=[
+            dcc.Store(id="pdf-sample-store"),
+            dcc.Store(id="pdf-bg-store"),
+
+            html.P(
+                f"Reduce one sample's 1-D pattern to I(Q), S(Q), F(Q) and G(r) with "
+                f"diffpy.pdfgetx {PDFGETX_VERSION} (PDFgetX3, x-ray mode). Results are "
+                f"identical to the pdfgetx3 command line with the same settings.",
+                style={"color": "#6c757d"},
+            ),
+            html.Hr(style={"marginTop": "4px"}),
+
+            dbc.Row([
+                # ── Left column: controls ─────────────────────────────────
+                dbc.Col(
+                    [
+                        _section(
+                            "📄 Data",
+                            dcc.Upload(id="pdf-sample-upload", style=_UPLOAD_STYLE,
+                                       children=html.Div(["Sample .chi: drop or ",
+                                                          html.A("select")])),
+                            html.Div(id="pdf-sample-status", style=_HINT_STYLE),
+                            html.Div([
+                                dcc.Upload(id="pdf-bg-upload",
+                                           style={**_UPLOAD_STYLE, "flex": "1"},
+                                           children=html.Div(["Background .chi (optional): "
+                                                              "drop or ", html.A("select")])),
+                                dbc.Button("✕", id="pdf-bg-clear-btn", color="secondary",
+                                           outline=True, size="sm", title="Remove background",
+                                           style={"marginLeft": "6px"}),
+                            ], style={"display": "flex", "alignItems": "center",
+                                      "marginTop": "10px"}),
+                            html.Div(id="pdf-bg-status", style=_HINT_STYLE),
+                            html.Div([
+                                html.Span("x axis", style={"marginRight": "8px",
+                                                           "fontSize": "0.9rem"}),
+                                dcc.Dropdown(
+                                    id="pdf-dataformat", value="QA", clearable=False,
+                                    options=[{"label": f"{lbl} [{k}]", "value": k}
+                                             for k, lbl in DATAFORMATS.items()],
+                                    style={"width": "180px", "fontSize": "0.85rem"},
+                                ),
+                            ], style={"display": "flex", "alignItems": "center",
+                                      "marginTop": "10px"}),
+                            html.Div("Set from the .chi header when it has "
+                                     "pdfgetx3_dataformat (XraySA exports do).",
+                                     style=_HINT_STYLE),
+                        ),
+
+                        _section(
+                            "⚗️ Composition",
+                            dcc.Input(id="pdf-composition", type="text", debounce=True,
+                                      value=DEFAULTS["composition"],
+                                      placeholder="e.g. Ni or C10H16O5S",
+                                      style={"width": "100%"}),
+                            html.Div("Stoichiometry for the x-ray form factors; only the "
+                                     "ratios matter.", style=_HINT_STYLE),
+                        ),
+
+                        _section(
+                            "🎚️ Parameters",
+                            *[_slider_row(*p) for p in SLIDER_PARAMS],
+                            html.Div([_field(k) for k in FIELD_PARAMS],
+                                     style={"marginTop": "8px"}),
+                            html.Div("Q in Å⁻¹, r in Å. bgscale is used only with a "
+                                     "background. qmax ≤ qmaxinst.", style=_HINT_STYLE),
+                        ),
+
+                        _section(
+                            "💾 Save",
+                            folder_picker("pdf-output-folder", "/path/to/output"),
+                            html.Div([
+                                html.Span("File name", style={"marginRight": "8px"}),
+                                dcc.Input(id="pdf-output-stem", type="text",
+                                          placeholder="sample name",
+                                          style={"width": "240px"}),
+                            ], style={"marginTop": "8px"}),
+                            html.Div("Writes <name>.iq/.sq/.fq/.gr (pdfgetx3 format) and "
+                                     "<name>.cfg with every setting (pdfgetx3 -c <name>.cfg "
+                                     "redoes it next to the .chi files). Existing files "
+                                     "are overwritten.", style=_HINT_STYLE),
+                            dbc.Button("Save", id="pdf-save-btn", color="primary",
+                                       size="sm", className="mt-2"),
+                            html.Div(id="pdf-save-status",
+                                     style={"fontSize": "0.85rem", "marginTop": "8px",
+                                            "whiteSpace": "pre-wrap"}),
+                        ),
+                    ],
+                    width=4,
+                    style={"overflowY": "auto", "maxHeight": "92vh", "paddingRight": "8px"},
+                ),
+
+                # ── Right column: plots ───────────────────────────────────
+                dbc.Col(
+                    [
+                        html.Div(id="pdf-status", style={"fontSize": "0.85rem",
+                                                         "marginBottom": "6px"}),
+                        dbc.Row([dbc.Col(graph("pdf-iq-graph"), width=6),
+                                 dbc.Col(graph("pdf-sq-graph"), width=6)]),
+                        dbc.Row([dbc.Col(graph("pdf-fq-graph"), width=6),
+                                 dbc.Col(graph("pdf-gr-graph"), width=6)]),
+                    ],
+                    width=8,
+                ),
+            ]),
+        ],
+    )
+
+
+layout = layout()
