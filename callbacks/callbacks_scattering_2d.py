@@ -31,6 +31,7 @@ from utils.scattering_utils import (
     integrate_2d_qxy,
     q_to_twotheta,
     energy_to_wavelength,
+    wavelength_to_energy,
     power_of_ten_ticks as _power_of_ten_ticks,
     cbar_zrange as _cbar_zrange,
 )
@@ -540,7 +541,9 @@ def run_integration(
     # (captured now, so later edits to the fields don't mislabel the data).
     has_file_mask = bool(file_mask and "bits" in file_mask)
     store_data = {
-        "curves": curves, "unit": unit, "wavelength_A": wl_A,
+        # Wavelength the integrator actually used, for the 2θ axis and the
+        # .chi header.
+        "curves": curves, "unit": unit, "wavelength_A": ai.wavelength * 1e10,
         "meta": {
             "source_image": image_filename,
             "poni_file": poni_filename,
@@ -1394,12 +1397,12 @@ def parse_poni(contents, filename):
         # Distance
         distance_mm = round(ai.dist * 1000, 4)
 
-        # Wavelength and energy
-        h   = 6.62607015e-34
-        c   = 2.99792458e8
-        eV  = 1.60217663e-19
-        wavelength_A = round(ai.wavelength * 1e10, 6)           # m → Å
-        energy_keV   = round((h * c) / (eV * ai.wavelength) / 1000, 4)  # m → keV
+        # Wavelength and energy. Energy goes through wavelength_to_energy()
+        # (same hc as energy_to_wavelength()), and 6 decimals (1 meV) so the
+        # energy -> wavelength round trip reproduces the poni wavelength to
+        # ~1e-8 relative; 4 decimals lost ~2e-6.
+        wavelength_A = round(ai.wavelength * 1e10, 6)                   # m → Å
+        energy_keV   = round(wavelength_to_energy(ai.wavelength * 1e10), 6)  # Å → keV
 
         # Beam centre via getFit2D (pixels) -- the physical pixel where the
         # direct beam actually hits the detector, i.e. what looks like "the

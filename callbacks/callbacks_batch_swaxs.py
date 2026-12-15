@@ -386,7 +386,7 @@ def run_batch(
                         polarization_factor=polarization_factor,
                         file_mask=file_mask, file_mask_invert=file_mask_invert,
                         chi_meta=(
-                            {"poni_file": poni_filename, "wavelength_A": wl_A}
+                            {"poni_file": poni_filename, "wavelength_A": ai.wavelength * 1e10}
                             if chi_export and "chi" in chi_export else None
                         ),
                         output_dir=output_folder,

@@ -664,11 +664,17 @@ def twotheta_to_q(twotheta_deg: np.ndarray, wavelength_A: float) -> np.ndarray:
     return (4 * np.pi / wavelength_A) * np.sin(np.deg2rad(twotheta_deg / 2))
 
 
+# h*c in keV*Å (CODATA exact). Every energy <-> wavelength conversion in the
+# app goes through the two functions below, so the .poni energy -> wavelength
+# round trip is exact (12.398 gave 0.16649433 Å for a 0.1665 Å poni).
+HC_KEV_A = 12.398419843320026
+
+
 def energy_to_wavelength(energy_keV: float) -> float:
     """Return wavelength in Å given photon energy in keV."""
-    return 12.398 / energy_keV
+    return HC_KEV_A / energy_keV
 
 
 def wavelength_to_energy(wavelength_A: float) -> float:
     """Return photon energy in keV given wavelength in Å."""
-    return 12.398 / wavelength_A
+    return HC_KEV_A / wavelength_A
