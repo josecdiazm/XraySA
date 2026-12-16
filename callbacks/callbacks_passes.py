@@ -8,6 +8,7 @@ from __future__ import annotations
 import os
 from datetime import datetime
 
+import numpy as np
 import plotly.graph_objects as go
 from dash import ALL, Input, Output, State, callback, ctx, dcc, html, no_update
 from dash.exceptions import PreventUpdate
@@ -215,10 +216,11 @@ def analyze_passes(_values, store):
     Output("comb-diff-graph", "figure"),
     Input("comb-plot-sample", "value"),
     Input({"type": "comb-sel", "index": ALL}, "value"),
+    Input("comb-diff-mode", "value"),
     State("comb-groups-store", "data"),
     prevent_initial_call=True,
 )
-def plot_sample(sample, _values, store):
+def plot_sample(sample, _values, diff_mode, store):
     if not store or not sample or sample not in store["groups"]:
         raise PreventUpdate
     chosen = {item["id"]["index"]: item.get("value") or [] for item in ctx.inputs_list[1]}
@@ -243,21 +245,45 @@ def plot_sample(sample, _values, store):
                        uirevision=sample,
                        legend=dict(x=0.98, y=0.98, xanchor="right", font=dict(size=9),
                                    bgcolor="rgba(255,255,255,0.6)"))
-    diff = go.Figure()
-    if len(res["passes"]) < 2:
-        diff = _blank("Only one pass ticked")
-    else:
-        I1 = res["passes"][0]["I"]
-        for i, (name, p) in enumerate(zip(names[1:], res["passes"][1:]), start=1):
-            label = "(I2 − I1)/2" if len(names) == 2 else f"(I{i + 1} − I1)/2"
-            diff.add_scatter(x=q, y=(p["I"] - I1) / 2, mode="lines", name=label,
-                             line=dict(width=1, color=azimuth_color(i)))
-        diff.add_hline(y=0, line=dict(color="#aaa", width=1, dash="dot"))
-        diff.update_layout(title=dict(text="Difference", x=0.5, font=dict(size=14)),
-                           xaxis_title="Q (Å⁻¹)", yaxis_title="ΔI (a.u.)",
-                           template="plotly_white", margin=dict(l=60, r=15, t=40, b=45),
-                           uirevision=sample, showlegend=len(names) > 2)
-    return over, diff
+    return over, _difference_figure(sample, q, res, diff_mode)
+
+
+def _difference_figure(sample, q, res, mode):
+    """
+    scaled: I_n/(scale_n·I_1) − 1 in %, with the ±0.1 % band: exactly the
+            quantity whose RMS is the table's shape RMS; raw: (I_n − I_1)/2.
+    """
+    passes, pairs = res["passes"], res["pairs"]
+    if len(passes) < 2:
+        return _blank("Only one pass ticked")
+    I1 = passes[0]["I"]
+    fig = go.Figure()
+    scaled = mode != "raw"
+    if scaled:
+        fig.add_hrect(y0=-0.1, y1=0.1, fillcolor="#2ca02c", opacity=0.12, line_width=0,
+                      annotation_text="±0.1 %", annotation_position="top left",
+                      annotation_font=dict(size=9, color="#2ca02c"))
+    for n, (p, m) in enumerate(zip(passes[1:], pairs), start=2):
+        if scaled:
+            with np.errstate(divide="ignore", invalid="ignore"):
+                y = (p["I"] / (m["scale"] * I1) - 1) * 100
+            name = f"I{n}/({m['scale']:.4f}·I1) − 1"
+        else:
+            y = (p["I"] - I1) / 2
+            name = f"(I{n} − I1)/2"
+        fig.add_scatter(x=q, y=y, mode="lines", name=name,
+                        line=dict(width=1, color=azimuth_color(n - 1)))
+    fig.add_hline(y=0, line=dict(color="#888", width=1))
+    fig.update_layout(
+        title=dict(text="Scale-corrected difference" if scaled else "Raw difference",
+                   x=0.5, font=dict(size=14)),
+        xaxis_title="Q (Å⁻¹)", yaxis_title="Δ (%)" if scaled else "ΔI (a.u.)",
+        template="plotly_white", margin=dict(l=60, r=15, t=40, b=45),
+        uirevision=f"{sample}-{mode}",
+        legend=dict(x=0.98, y=0.98, xanchor="right", font=dict(size=9),
+                    bgcolor="rgba(255,255,255,0.6)"),
+    )
+    return fig
 
 
 @callback(

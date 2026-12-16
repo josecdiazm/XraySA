@@ -182,6 +182,13 @@ def _combine_passes_section():
                                  style={"flex": "1", "fontSize": "0.85rem"}),
                 ], style={"display": "flex", "alignItems": "center", "marginTop": "12px"}),
                 dcc.Graph(id="comb-overlay-graph", style={"height": "360px"}),
+                dcc.RadioItems(
+                    id="comb-diff-mode", value="scaled",
+                    options=[{"label": " Scale-corrected Iₙ/(scaleₙ·I₁) − 1 (%)", "value": "scaled"},
+                             {"label": " Raw (Iₙ − I₁)/2", "value": "raw"}],
+                    inline=True, inputStyle={"marginRight": "4px"},
+                    labelStyle={"marginRight": "16px", "fontSize": "0.85rem"},
+                ),
                 dcc.Graph(id="comb-diff-graph", style={"height": "300px"}),
             ], width=7),
             dbc.Col([
