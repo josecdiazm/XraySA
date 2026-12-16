@@ -84,7 +84,17 @@ def layout():
         return dbc.Container(fluid=True, children=[html.Div(_missing_notice(),
                                                             style={"marginTop": "16px"})])
 
-    graph = lambda gid: dcc.Graph(id=gid, style={"height": "380px"})
+    def graph(gid, title):
+        """A plot in a titled card, like the Scattering 2D & 1D tab's."""
+        return dbc.Card([
+            dbc.CardHeader(title),
+            dbc.CardBody(dcc.Graph(
+                id=gid, style={"height": "360px"},
+                config={"displayModeBar": True,
+                        "toImageButtonOptions": {"format": "png", "scale": 4}},
+            )),
+        ])
+
     return dbc.Container(
         fluid=True,
         children=[
@@ -184,10 +194,15 @@ def layout():
                     [
                         html.Div(id="pdf-status", style={"fontSize": "0.85rem",
                                                          "marginBottom": "6px"}),
-                        dbc.Row([dbc.Col(graph("pdf-iq-graph"), width=6),
-                                 dbc.Col(graph("pdf-sq-graph"), width=6)]),
-                        dbc.Row([dbc.Col(graph("pdf-fq-graph"), width=6),
-                                 dbc.Col(graph("pdf-gr-graph"), width=6)]),
+                        dbc.Row([
+                            dbc.Col(graph("pdf-iq-graph", "I(Q): sample and scaled background"),
+                                    width=6),
+                            dbc.Col(graph("pdf-sq-graph", "S(Q)"), width=6),
+                        ], className="g-3 mb-3"),
+                        dbc.Row([
+                            dbc.Col(graph("pdf-fq-graph", "F(Q)"), width=6),
+                            dbc.Col(graph("pdf-gr-graph", "G(r)"), width=6),
+                        ], className="g-3"),
                     ],
                     width=8,
                 ),

@@ -39,12 +39,12 @@ def _blank(message: str) -> go.Figure:
     return fig
 
 
-def _figure(title, xlabel, ylabel, uirev):
+def _figure(xlabel, ylabel, uirev):
+    """Empty plot; its title is the card header around it (tab_pdf.py)."""
     fig = go.Figure()
     fig.update_layout(
-        title=dict(text=title, x=0.5, font=dict(size=14)),
         xaxis_title=xlabel, yaxis_title=ylabel, template="plotly_white",
-        margin=dict(l=60, r=15, t=40, b=45), uirevision=uirev,
+        margin=dict(l=60, r=15, t=25, b=45), uirevision=uirev,
         legend=dict(x=0.98, y=0.98, xanchor="right", font=dict(size=10),
                     bgcolor="rgba(255,255,255,0.6)"),
     )
@@ -192,7 +192,7 @@ if HAS_PDFGETX:
 
         # I(Q): raw sample, scaled background, and their difference (what
         # pdfgetx normalizes), with the Q windows marked.
-        fig_iq = _figure("I(Q)", q_unit, "Intensity (a.u.)", uirev)
+        fig_iq = _figure(q_unit, "Intensity (a.u.)", uirev)
         fig_iq.add_scatter(x=res["raw"][0], y=res["raw"][1], name=sample["name"],
                            mode="lines", line=dict(color=_COLORS["raw"], width=1.2))
         if res["background"] is not None:
@@ -205,19 +205,19 @@ if HAS_PDFGETX:
         _vline(fig_iq, to_x(float(params["qmax"])), "qmax")
         _vline(fig_iq, to_x(float(params["qmaxinst"])), "qmaxinst", dash="dot")
 
-        fig_sq = _figure("S(Q)", "Q (Å⁻¹)", "S(Q)", uirev)
+        fig_sq = _figure("Q (Å⁻¹)", "S(Q)", uirev)
         fig_sq.add_scatter(x=res["sq"][0], y=res["sq"][1], mode="lines", name="S(Q)",
                            line=dict(color=_COLORS["curve"], width=1.2), showlegend=False)
         fig_sq.add_hline(y=1, line=dict(color="#aaa", width=1, dash="dot"))
         _vline(fig_sq, float(params["qmax"]), "qmax")
 
-        fig_fq = _figure("F(Q)", "Q (Å⁻¹)", "F(Q) (Å⁻¹)", uirev)
+        fig_fq = _figure("Q (Å⁻¹)", "F(Q) (Å⁻¹)", uirev)
         fig_fq.add_scatter(x=res["fq"][0], y=res["fq"][1], mode="lines", name="F(Q)",
                            line=dict(color=_COLORS["curve"], width=1.2), showlegend=False)
         fig_fq.add_hline(y=0, line=dict(color="#aaa", width=1, dash="dot"))
         _vline(fig_fq, float(params["qmax"]), "qmax")
 
-        fig_gr = _figure("G(r)", "r (Å)", "G(r) (Å⁻²)", uirev)
+        fig_gr = _figure("r (Å)", "G(r) (Å⁻²)", uirev)
         fig_gr.add_scatter(x=res["gr"][0], y=res["gr"][1], mode="lines", name="G(r)",
                            line=dict(color=_COLORS["curve"], width=1.2), showlegend=False)
         fig_gr.add_hline(y=0, line=dict(color="#aaa", width=1, dash="dot"))
