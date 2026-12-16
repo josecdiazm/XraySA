@@ -28,6 +28,19 @@ _CELL = {"padding": "4px 8px", "borderBottom": "1px solid #eee", "verticalAlign"
          "fontSize": "0.8rem"}
 _BAD = {**_CELL, "backgroundColor": "#f8d7da", "color": "#842029", "fontWeight": "600"}
 _ROW_FLAG = {"backgroundColor": "#fff3cd"}
+_GOOD_RANGE = {"fontSize": "0.7rem", "color": "#6c757d", "fontWeight": "normal"}
+
+# (header, "good" range shown under it). The ranges are guidance only; the
+# red highlighting uses RMS_LIMIT / SCALE_LIMIT.
+_COLUMNS = [
+    ("Sample", None), ("Passes (tick to include)", None), ("N", None), ("Gap", None),
+    ("Scale", "within ±1 % of the drift trend"),
+    ("Shape RMS", "≤ 0.15 %"),
+    ("Low-Q RMS", "≤ 0.25 %"),
+    ("ε (Q shift)", "|ε| ≤ 0.1 %"),
+    ("Shape RMS after ε fit", None),
+    ("Low-Q RMS after ε fit", None),
+]
 
 
 def _fmt_time(iso: str) -> str:
@@ -91,12 +104,11 @@ def load_passes(n_clicks, folder, exclude_text):
 def render_table(store):
     if not store:
         raise PreventUpdate
-    head = html.Tr([html.Th(h, style={**_CELL, "position": "sticky", "top": 0,
-                                      "backgroundColor": "#f1f3f5"})
-                    for h in ("Sample", "Passes (tick to include)", "N", "Gap",
-                              "Scale", "Shape RMS", "Low-Q RMS", "ε (Q shift)",
-                              "Shape RMS after ε fit", "Low-Q RMS after ε fit",
-                              "Backbone peak shift (~1.15 Å⁻¹)")])
+    head = html.Tr([
+        html.Th([label] + ([html.Br(), html.Span(f"({good})", style=_GOOD_RANGE)] if good else []),
+                style={**_CELL, "position": "sticky", "top": 0, "backgroundColor": "#f1f3f5"})
+        for label, good in _COLUMNS
+    ])
     rows = []
     for sample, files in store["groups"].items():
         n = len(files)
@@ -121,7 +133,6 @@ def render_table(store):
             html.Td("…", id={"type": "comb-eps", **ident}, style=_CELL),
             html.Td("…", id={"type": "comb-rmsfit", **ident}, style=_CELL),
             html.Td("…", id={"type": "comb-lowqfit", **ident}, style=_CELL),
-            html.Td("…", id={"type": "comb-peak", **ident}, style=_CELL),
         ], style=_ROW_FLAG if n != 2 else {}))
     table = html.Table([html.Thead(head), html.Tbody(rows)],
                        style={"width": "100%", "borderCollapse": "collapse"})
@@ -134,7 +145,8 @@ def render_table(store):
 # ─────────────────────────────────────────────────────────────────────────────
 
 def _peak_txt(m, unit):
-    """Backbone peak shift in %, or — when a pass has no peak in 1.0–1.3 Å⁻¹."""
+    """Backbone peak shift in % (metrics CSV only), or — when a pass has no
+    peak in 1.0–1.3 Å⁻¹."""
     return "—" if m["peak_shift"] is None else f"{m['peak_shift'] * 100:+.3f}{unit}"
 
 
@@ -152,7 +164,6 @@ def _selection():
     Output({"type": "comb-eps", "index": ALL}, "children"),
     Output({"type": "comb-rmsfit", "index": ALL}, "children"),
     Output({"type": "comb-lowqfit", "index": ALL}, "children"),
-    Output({"type": "comb-peak", "index": ALL}, "children"),
     Output("comb-metrics-store", "data"),
     Output("comb-check-status", "children"),
     Input({"type": "comb-sel", "index": ALL}, "value"),
@@ -164,7 +175,7 @@ def analyze_passes(_values, store):
         raise PreventUpdate
     selection = _selection()
     folder = store["folder"]
-    cells = {}          # sample -> (scale, scale style, rms, rms style, lowq, eps, rmsfit, lowqfit, peak)
+    cells = {}          # sample -> (scale, scale style, rms, rms style, lowq, eps, rmsfit, lowqfit)
     rows, points, failed = [], [], {}
     n_flagged = 0
     for sample, files in store["groups"].items():
@@ -181,12 +192,12 @@ def analyze_passes(_values, store):
         except (PassCheckError, OSError, ValueError) as exc:
             failed[sample] = str(exc)
             row["check"] = f"FAILED: {exc}"
-            cells[sample] = ("check failed", _BAD, str(exc), _BAD, "", "", "", "", "")
+            cells[sample] = ("check failed", _BAD, str(exc), _BAD, "", "", "", "")
             rows.append(row)
             continue
         pairs = res["pairs"]
         if not pairs:
-            cells[sample] = ("—", _CELL, "—", _CELL, "—", "—", "—", "—", "—")
+            cells[sample] = ("—", _CELL, "—", _CELL, "—", "—", "—", "—")
             row["flags"] = "no pair" if chosen else "nothing ticked"
             rows.append(row)
             continue
@@ -210,15 +221,14 @@ def analyze_passes(_values, store):
                          " / ".join(f"{m['lowq_rms'] * 100:.3f} %" for m in pairs),
                          " / ".join(f"{m['eps'] * 100:+.3f} %" for m in pairs),
                          " / ".join(f"{m['shape_rms_fit'] * 100:.3f} %" for m in pairs),
-                         " / ".join(f"{m['lowq_rms_fit'] * 100:.3f} %" for m in pairs),
-                         " / ".join(_peak_txt(m, " %") for m in pairs))
+                         " / ".join(f"{m['lowq_rms_fit'] * 100:.3f} %" for m in pairs))
         for m in pairs:
             points.append({"sample": sample, "time": m["time"], "scale": m["scale"],
                            "shape_rms": m["shape_rms"]})
         rows.append(row)
 
     def column(k, out_index):
-        return [cells.get(o["id"]["index"], ("",) * 9)[k] for o in ctx.outputs_list[out_index]]
+        return [cells.get(o["id"]["index"], ("",) * 8)[k] for o in ctx.outputs_list[out_index]]
 
     if failed:
         status = (f"✘ {len(failed)} sample(s) failed the checks; nothing can be written until "
@@ -228,7 +238,7 @@ def analyze_passes(_values, store):
         status = (f"✔ All {len(rows)} sample(s) pass the checks (same Q grid, poni, mask, "
                   f"polarization, npt, wavelength). {n_flagged} highlighted.")
     return (column(0, 0), column(1, 1), column(2, 2), column(3, 3), column(4, 4),
-            column(5, 5), column(6, 6), column(7, 7), column(8, 8),
+            column(5, 5), column(6, 6), column(7, 7),
             {"rows": rows, "points": points, "failed": failed}, status)
 
 

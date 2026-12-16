@@ -173,9 +173,8 @@ def _combine_passes_section():
         html.Div("Yellow rows: 1 or more than 2 passes (repeats/redos); untick files to "
                  "leave them out. Red cells: shape RMS > 0.3 % or |scale − 1| > 5 %. "
                  "ε: fit of Iₙ(Q) ≈ s·I₁(Q(1+ε)) over Q 0.5–25 (a global Q-scale shift), "
-                 "with the shape RMS left after it. Backbone peak shift: qₙ/q₁ − 1 of the "
-                 "maximum in Q 1.0–1.3 Å⁻¹ (PTFE interchain peak in Nafion); — where "
-                 "there's no maximum inside that window (apex reproducible to ~±0.05–0.1 %).",
+                 "with the shape RMS left after it. The metrics CSV also has the backbone "
+                 "peak shift (qₙ/q₁ − 1 of the maximum in Q 1.0–1.3 Å⁻¹).",
                  style=hint),
 
         dbc.Row([
