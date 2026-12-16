@@ -171,7 +171,10 @@ def _combine_passes_section():
                                          "marginTop": "10px", "border": "1px solid #dee2e6",
                                          "borderRadius": "4px", "backgroundColor": "white"}),
         html.Div("Yellow rows: 1 or more than 2 passes (repeats/redos); untick files to "
-                 "leave them out. Red cells: shape RMS > 0.3 % or |scale − 1| > 5 %. "
+                 "leave them out. Amber cell = look at the plot before averaging: shape RMS "
+                 "0.15–0.3 %, low-Q RMS 0.25–0.6 % or |ε| > 0.1 %. Red cell = don't "
+                 "average as is: shape RMS > 0.3 %, low-Q RMS > 0.6 % or |scale − 1| > 5 % "
+                 "(check scale against the drift trend on the time plot). "
                  "ε: fit of Iₙ(Q) ≈ s·I₁(Q(1+ε)) over Q 0.5–25 (a global Q-scale shift), "
                  "with the shape RMS left after it. The metrics CSV also has the backbone "
                  "peak shift (qₙ/q₁ − 1 of the maximum in Q 1.0–1.3 Å⁻¹).",

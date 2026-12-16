@@ -33,8 +33,14 @@ SHAPE_RANGE = (0.5, 25.0)        # Q window for the shape RMS
 LOWQ_RANGE = (0.5, 3.0)          # water / ionomer region, sensitive to drying
 PEAK_WINDOW = (1.0, 1.3)         # backbone peak (~1.15 Å⁻¹; PTFE interchain in Nafion)
 PEAK_HALF_WIDTH = 0.03           # quadratic fit over ±this around the maximum
-RMS_LIMIT = 0.003                # highlight shape RMS above 0.3 %
-SCALE_LIMIT = 0.05               # highlight |scale - 1| above 5 %
+# Cell highlighting (decision tree): amber = look at the plot, red = don't
+# average. Values are fractions; a cell is amber above its amber limit and
+# red above its red limit. Scale has no amber level (its normal range depends
+# on the drift trend, checked on the time plot); ε has no red level.
+SHAPE_AMBER, SHAPE_RED = 0.0015, 0.003     # shape RMS, Q 0.5–25
+LOWQ_AMBER, LOWQ_RED = 0.0025, 0.006       # low-Q shape RMS, Q 0.5–3
+EPS_AMBER = 0.001                          # |ε|
+SCALE_RED = 0.05                           # |scale − 1|
 
 
 class PassCheckError(ValueError):
@@ -200,8 +206,28 @@ def backbone_peak(q, I):
     return float(qs[i] - b / (2 * a))
 
 
-def is_flagged(m: dict) -> bool:
-    return m["shape_rms"] > RMS_LIMIT or abs(m["scale"] - 1.0) > SCALE_LIMIT
+def _level(value, amber=None, red=None) -> str:
+    if red is not None and value > red:
+        return "red"
+    if amber is not None and value > amber:
+        return "amber"
+    return ""
+
+
+def cell_levels(m: dict) -> dict:
+    """Highlight level ("", "amber" or "red") of each metric cell for one pass."""
+    return {
+        "scale": _level(abs(m["scale"] - 1.0), red=SCALE_RED),
+        "shape": _level(m["shape_rms"], SHAPE_AMBER, SHAPE_RED),
+        "lowq": _level(m["lowq_rms"], LOWQ_AMBER, LOWQ_RED),
+        "eps": _level(abs(m["eps"]), amber=EPS_AMBER),
+    }
+
+
+def worst_level(levels) -> str:
+    """The worst of several levels (several passes in one cell)."""
+    levels = set(levels)
+    return "red" if "red" in levels else "amber" if "amber" in levels else ""
 
 
 def analyze_group(folder: str, files: list[dict], selected: list[str]) -> dict:

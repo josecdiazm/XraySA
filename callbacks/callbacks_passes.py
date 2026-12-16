@@ -16,9 +16,9 @@ from dash.exceptions import PreventUpdate
 from callbacks._shared import azimuth_color, error_figure, register_folder_browse_callback
 from utils.batch_utils import filter_excluded
 from utils.passes_utils import (
-    SCALE_LIMIT, RMS_LIMIT, SCALE_RANGE,
-    PassCheckError, analyze_group, format_average, format_gap, group_passes,
-    metrics_csv, qshift_residual, write_text,
+    SCALE_RANGE,
+    PassCheckError, analyze_group, cell_levels, format_average, format_gap, group_passes,
+    metrics_csv, qshift_residual, worst_level, write_text,
 )
 
 for _id in ("comb-folder-input", "comb-output-folder"):
@@ -27,11 +27,14 @@ for _id in ("comb-folder-input", "comb-output-folder"):
 _CELL = {"padding": "4px 8px", "borderBottom": "1px solid #eee", "verticalAlign": "top",
          "fontSize": "0.8rem"}
 _BAD = {**_CELL, "backgroundColor": "#f8d7da", "color": "#842029", "fontWeight": "600"}
+# Deeper than the pale-yellow multi-pass row tint, so it still shows there.
+_AMBER = {**_CELL, "backgroundColor": "#ffd8a8", "color": "#7a4100", "fontWeight": "600"}
+_LEVEL_STYLE = {"": _CELL, "amber": _AMBER, "red": _BAD}
 _ROW_FLAG = {"backgroundColor": "#fff3cd"}
 _GOOD_RANGE = {"fontSize": "0.7rem", "color": "#6c757d", "fontWeight": "normal"}
 
-# (header, "good" range shown under it). The ranges are guidance only; the
-# red highlighting uses RMS_LIMIT / SCALE_LIMIT.
+# (header, "good" range shown under it). Cells beyond these are amber or red
+# per utils.passes_utils (SHAPE_*, LOWQ_*, EPS_AMBER, SCALE_RED).
 _COLUMNS = [
     ("Sample", None), ("Passes (tick to include)", None), ("N", None), ("Gap", None),
     ("Scale", "within ±1 % of the drift trend"),
@@ -161,7 +164,9 @@ def _selection():
     Output({"type": "comb-rms", "index": ALL}, "children"),
     Output({"type": "comb-rms", "index": ALL}, "style"),
     Output({"type": "comb-lowq", "index": ALL}, "children"),
+    Output({"type": "comb-lowq", "index": ALL}, "style"),
     Output({"type": "comb-eps", "index": ALL}, "children"),
+    Output({"type": "comb-eps", "index": ALL}, "style"),
     Output({"type": "comb-rmsfit", "index": ALL}, "children"),
     Output({"type": "comb-lowqfit", "index": ALL}, "children"),
     Output("comb-metrics-store", "data"),
@@ -175,9 +180,11 @@ def analyze_passes(_values, store):
         raise PreventUpdate
     selection = _selection()
     folder = store["folder"]
-    cells = {}          # sample -> (scale, scale style, rms, rms style, lowq, eps, rmsfit, lowqfit)
+    # sample -> values in Output order: scale, its style, rms, style, lowq,
+    # style, eps, style, rms after ε fit, low-Q rms after ε fit
+    cells = {}
     rows, points, failed = [], [], {}
-    n_flagged = 0
+    n_red = n_amber = 0
     for sample, files in store["groups"].items():
         chosen = selection.get(sample, [])
         row = {
@@ -192,18 +199,19 @@ def analyze_passes(_values, store):
         except (PassCheckError, OSError, ValueError) as exc:
             failed[sample] = str(exc)
             row["check"] = f"FAILED: {exc}"
-            cells[sample] = ("check failed", _BAD, str(exc), _BAD, "", "", "", "")
+            cells[sample] = ("check failed", _BAD, str(exc), _BAD, "", _CELL, "", _CELL, "", "")
             rows.append(row)
             continue
         pairs = res["pairs"]
         if not pairs:
-            cells[sample] = ("—", _CELL, "—", _CELL, "—", "—", "—", "—")
+            cells[sample] = ("—", _CELL, "—", _CELL, "—", _CELL, "—", _CELL, "—", "—")
             row["flags"] = "no pair" if chosen else "nothing ticked"
             rows.append(row)
             continue
-        bad_scale = any(abs(m["scale"] - 1) > SCALE_LIMIT for m in pairs)
-        bad_rms = any(m["shape_rms"] > RMS_LIMIT for m in pairs)
-        n_flagged += bad_scale or bad_rms
+        per_pass = [cell_levels(m) for m in pairs]
+        lv = {k: worst_level(p[k] for p in per_pass) for k in ("scale", "shape", "lowq", "eps")}
+        n_red += "red" in lv.values()
+        n_amber += "red" not in lv.values() and "amber" in lv.values()
         row.update(
             scale=" / ".join(f"{m['scale']:.4f}" for m in pairs),
             shape_rms_pct=" / ".join(f"{m['shape_rms'] * 100:.3f}" for m in pairs),
@@ -213,13 +221,16 @@ def analyze_passes(_values, store):
             shape_rms_after_qshift_pct=" / ".join(f"{m['shape_rms_fit'] * 100:.3f}" for m in pairs),
             lowq_shape_rms_after_qshift_pct=" / ".join(f"{m['lowq_rms_fit'] * 100:.3f}" for m in pairs),
             backbone_peak_shift_pct=" / ".join(_peak_txt(m, "") for m in pairs),
-            flags="; ".join(x for x, b in (("scale", bad_scale), ("shape", bad_rms)) if b),
+            flags="; ".join(f"{level}: {', '.join(k for k in lv if lv[k] == level)}"
+                            for level in ("red", "amber") if level in lv.values()),
         )
-        cells[sample] = (row["scale"], _BAD if bad_scale else _CELL,
+        cells[sample] = (row["scale"], _LEVEL_STYLE[lv["scale"]],
                          " / ".join(f"{m['shape_rms'] * 100:.3f} %" for m in pairs),
-                         _BAD if bad_rms else _CELL,
+                         _LEVEL_STYLE[lv["shape"]],
                          " / ".join(f"{m['lowq_rms'] * 100:.3f} %" for m in pairs),
+                         _LEVEL_STYLE[lv["lowq"]],
                          " / ".join(f"{m['eps'] * 100:+.3f} %" for m in pairs),
+                         _LEVEL_STYLE[lv["eps"]],
                          " / ".join(f"{m['shape_rms_fit'] * 100:.3f} %" for m in pairs),
                          " / ".join(f"{m['lowq_rms_fit'] * 100:.3f} %" for m in pairs))
         for m in pairs:
@@ -228,7 +239,7 @@ def analyze_passes(_values, store):
         rows.append(row)
 
     def column(k, out_index):
-        return [cells.get(o["id"]["index"], ("",) * 8)[k] for o in ctx.outputs_list[out_index]]
+        return [cells.get(o["id"]["index"], ("",) * 10)[k] for o in ctx.outputs_list[out_index]]
 
     if failed:
         status = (f"✘ {len(failed)} sample(s) failed the checks; nothing can be written until "
@@ -236,9 +247,9 @@ def analyze_passes(_values, store):
                   "\n".join(f"   {s}: {msg}" for s, msg in failed.items()))
     else:
         status = (f"✔ All {len(rows)} sample(s) pass the checks (same Q grid, poni, mask, "
-                  f"polarization, npt, wavelength). {n_flagged} highlighted.")
-    return (column(0, 0), column(1, 1), column(2, 2), column(3, 3), column(4, 4),
-            column(5, 5), column(6, 6), column(7, 7),
+                  f"polarization, npt, wavelength). {n_red} with a red cell (don't average), "
+                  f"{n_amber} more with an amber cell (look at the plot).")
+    return (*(column(k, k) for k in range(10)),
             {"rows": rows, "points": points, "failed": failed}, status)
 
 
