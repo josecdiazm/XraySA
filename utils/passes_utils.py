@@ -31,6 +31,8 @@ CARRY_KEYS = ("poni_file", "polarization_factor", "mask_file", "mask_inverted", 
 SCALE_RANGE = (15.0, 25.0)       # Q window for scale = median(I2/I1)
 SHAPE_RANGE = (0.5, 25.0)        # Q window for the shape RMS
 LOWQ_RANGE = (0.5, 3.0)          # water / ionomer region, sensitive to drying
+PEAK_WINDOW = (1.0, 1.3)         # backbone peak (~1.15 Å⁻¹; PTFE interchain in Nafion)
+PEAK_HALF_WIDTH = 0.03           # quadratic fit over ±this around the maximum
 RMS_LIMIT = 0.003                # highlight shape RMS above 0.3 %
 SCALE_LIMIT = 0.05               # highlight |scale - 1| above 5 %
 
@@ -141,7 +143,61 @@ def pass_metrics(q, I1, I2) -> dict:
         d = dev[_window(q, lo, hi)]
         return float(np.sqrt(np.nanmean(d * d)))
 
-    return {"scale": scale, "shape_rms": rms(*SHAPE_RANGE), "lowq_rms": rms(*LOWQ_RANGE)}
+    out = {"scale": scale, "shape_rms": rms(*SHAPE_RANGE), "lowq_rms": rms(*LOWQ_RANGE)}
+    out.update(qshift_fit(q, I1, I2, scale))
+    p1, p2 = backbone_peak(q, I1), backbone_peak(q, I2)
+    out["peak_shift"] = None if p1 is None or p2 is None else p2 / p1 - 1.0
+    return out
+
+
+def qshift_fit(q, I1, I2, scale0=1.0) -> dict:
+    """
+    Q-shift test: fit I2(Q) ≈ s·I1(Q·(1+ε)) over Q 0.5–25 (I1 linearly
+    interpolated), minimizing the relative residual. Returns the fitted s
+    and ε and the shape RMS of I2/(s·I1(Q(1+ε))) − 1 overall and at low Q.
+    """
+    from scipy.optimize import least_squares
+
+    sel = _window(q, *SHAPE_RANGE)
+
+    def residual(p):
+        return I2[sel] / (p[0] * np.interp(q[sel] * (1 + p[1]), q, I1)) - 1.0
+
+    fit = least_squares(residual, [scale0, 0.0], x_scale=[abs(scale0) or 1.0, 1e-3])
+    s, eps = (float(v) for v in fit.x)
+    dev = qshift_residual(q, I1, I2, s, eps)
+
+    def rms(lo, hi):
+        d = dev[_window(q, lo, hi)]
+        return float(np.sqrt(np.nanmean(d * d)))
+
+    return {"s_fit": s, "eps": eps, "shape_rms_fit": rms(*SHAPE_RANGE),
+            "lowq_rms_fit": rms(*LOWQ_RANGE)}
+
+
+def qshift_residual(q, I1, I2, s, eps):
+    """I2/(s·I1(Q(1+ε))) − 1 on the common grid."""
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return I2 / (s * np.interp(q * (1 + eps), q, I1)) - 1.0
+
+
+def backbone_peak(q, I):
+    """
+    Position of the maximum in PEAK_WINDOW (quadratic fit over ±0.03 Å⁻¹ of
+    the highest point), or None when that fit range doesn't fit inside the
+    window (no peak there, e.g. blanks, or a maximum against the edge).
+    The apex of this broad peak is reproducible to roughly ±0.05–0.1 %.
+    """
+    sel = _window(q, *PEAK_WINDOW)
+    qs, Is = q[sel], I[sel]
+    i = int(np.argmax(Is))
+    if not (PEAK_WINDOW[0] + PEAK_HALF_WIDTH <= qs[i] <= PEAK_WINDOW[1] - PEAK_HALF_WIDTH):
+        return None
+    near = np.abs(q - qs[i]) <= PEAK_HALF_WIDTH
+    a, b, _c = np.polyfit(q[near] - qs[i], I[near], 2)
+    if a >= 0:
+        return None
+    return float(qs[i] - b / (2 * a))
 
 
 def is_flagged(m: dict) -> bool:
@@ -211,7 +267,10 @@ def write_text(path: str, text: str, overwrite: bool) -> bool:
 
 
 METRIC_COLUMNS = ["sample", "n_files", "n_selected", "selected_files", "timestamps",
-                  "gaps", "scale", "shape_rms_pct", "lowq_shape_rms_pct", "flags", "check"]
+                  "gaps", "scale", "shape_rms_pct", "lowq_shape_rms_pct",
+                  "eps_pct", "s_fit", "shape_rms_after_qshift_pct",
+                  "lowq_shape_rms_after_qshift_pct", "backbone_peak_shift_pct",
+                  "flags", "check"]
 
 
 def metrics_csv(rows: list[dict]) -> str:

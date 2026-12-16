@@ -171,7 +171,11 @@ def _combine_passes_section():
                                          "marginTop": "10px", "border": "1px solid #dee2e6",
                                          "borderRadius": "4px", "backgroundColor": "white"}),
         html.Div("Yellow rows: 1 or more than 2 passes (repeats/redos); untick files to "
-                 "leave them out. Red cells: shape RMS > 0.3 % or |scale − 1| > 5 %.",
+                 "leave them out. Red cells: shape RMS > 0.3 % or |scale − 1| > 5 %. "
+                 "ε: fit of Iₙ(Q) ≈ s·I₁(Q(1+ε)) over Q 0.5–25 (a global Q-scale shift), "
+                 "with the shape RMS left after it. Backbone peak shift: qₙ/q₁ − 1 of the "
+                 "maximum in Q 1.0–1.3 Å⁻¹ (PTFE interchain peak in Nafion); — where "
+                 "there's no maximum inside that window (apex reproducible to ~±0.05–0.1 %).",
                  style=hint),
 
         dbc.Row([
@@ -185,6 +189,7 @@ def _combine_passes_section():
                 dcc.RadioItems(
                     id="comb-diff-mode", value="scaled",
                     options=[{"label": " Scale-corrected Iₙ/(scaleₙ·I₁) − 1 (%)", "value": "scaled"},
+                             {"label": " After Q-shift fit Iₙ/(s·I₁(Q(1+ε))) − 1 (%)", "value": "qshift"},
                              {"label": " Raw (Iₙ − I₁)/2", "value": "raw"}],
                     inline=True, inputStyle={"marginRight": "4px"},
                     labelStyle={"marginRight": "16px", "fontSize": "0.85rem"},

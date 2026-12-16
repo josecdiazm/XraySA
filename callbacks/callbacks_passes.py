@@ -18,7 +18,7 @@ from utils.batch_utils import filter_excluded
 from utils.passes_utils import (
     SCALE_LIMIT, RMS_LIMIT, SCALE_RANGE,
     PassCheckError, analyze_group, format_average, format_gap, group_passes,
-    metrics_csv, write_text,
+    metrics_csv, qshift_residual, write_text,
 )
 
 for _id in ("comb-folder-input", "comb-output-folder"):
@@ -94,7 +94,9 @@ def render_table(store):
     head = html.Tr([html.Th(h, style={**_CELL, "position": "sticky", "top": 0,
                                       "backgroundColor": "#f1f3f5"})
                     for h in ("Sample", "Passes (tick to include)", "N", "Gap",
-                              "Scale", "Shape RMS", "Low-Q RMS")])
+                              "Scale", "Shape RMS", "Low-Q RMS", "ε (Q shift)",
+                              "Shape RMS after ε fit", "Low-Q RMS after ε fit",
+                              "Backbone peak shift (~1.15 Å⁻¹)")])
     rows = []
     for sample, files in store["groups"].items():
         n = len(files)
@@ -116,6 +118,10 @@ def render_table(store):
             html.Td("…", id={"type": "comb-scale", **ident}, style=_CELL),
             html.Td("…", id={"type": "comb-rms", **ident}, style=_CELL),
             html.Td("…", id={"type": "comb-lowq", **ident}, style=_CELL),
+            html.Td("…", id={"type": "comb-eps", **ident}, style=_CELL),
+            html.Td("…", id={"type": "comb-rmsfit", **ident}, style=_CELL),
+            html.Td("…", id={"type": "comb-lowqfit", **ident}, style=_CELL),
+            html.Td("…", id={"type": "comb-peak", **ident}, style=_CELL),
         ], style=_ROW_FLAG if n != 2 else {}))
     table = html.Table([html.Thead(head), html.Tbody(rows)],
                        style={"width": "100%", "borderCollapse": "collapse"})
@@ -126,6 +132,11 @@ def render_table(store):
 # ─────────────────────────────────────────────────────────────────────────────
 # 3.  Checks + metrics, recomputed whenever the ticked files change
 # ─────────────────────────────────────────────────────────────────────────────
+
+def _peak_txt(m, unit):
+    """Backbone peak shift in %, or — when a pass has no peak in 1.0–1.3 Å⁻¹."""
+    return "—" if m["peak_shift"] is None else f"{m['peak_shift'] * 100:+.3f}{unit}"
+
 
 def _selection():
     """{sample: [ticked names]} from the comb-sel checklists in this callback."""
@@ -138,6 +149,10 @@ def _selection():
     Output({"type": "comb-rms", "index": ALL}, "children"),
     Output({"type": "comb-rms", "index": ALL}, "style"),
     Output({"type": "comb-lowq", "index": ALL}, "children"),
+    Output({"type": "comb-eps", "index": ALL}, "children"),
+    Output({"type": "comb-rmsfit", "index": ALL}, "children"),
+    Output({"type": "comb-lowqfit", "index": ALL}, "children"),
+    Output({"type": "comb-peak", "index": ALL}, "children"),
     Output("comb-metrics-store", "data"),
     Output("comb-check-status", "children"),
     Input({"type": "comb-sel", "index": ALL}, "value"),
@@ -149,7 +164,7 @@ def analyze_passes(_values, store):
         raise PreventUpdate
     selection = _selection()
     folder = store["folder"]
-    cells = {}          # sample -> (scale, scale style, rms, rms style, lowq)
+    cells = {}          # sample -> (scale, scale style, rms, rms style, lowq, eps, rmsfit, lowqfit, peak)
     rows, points, failed = [], [], {}
     n_flagged = 0
     for sample, files in store["groups"].items():
@@ -166,12 +181,12 @@ def analyze_passes(_values, store):
         except (PassCheckError, OSError, ValueError) as exc:
             failed[sample] = str(exc)
             row["check"] = f"FAILED: {exc}"
-            cells[sample] = ("check failed", _BAD, str(exc), _BAD, "")
+            cells[sample] = ("check failed", _BAD, str(exc), _BAD, "", "", "", "", "")
             rows.append(row)
             continue
         pairs = res["pairs"]
         if not pairs:
-            cells[sample] = ("—", _CELL, "—", _CELL, "—")
+            cells[sample] = ("—", _CELL, "—", _CELL, "—", "—", "—", "—", "—")
             row["flags"] = "no pair" if chosen else "nothing ticked"
             rows.append(row)
             continue
@@ -182,19 +197,28 @@ def analyze_passes(_values, store):
             scale=" / ".join(f"{m['scale']:.4f}" for m in pairs),
             shape_rms_pct=" / ".join(f"{m['shape_rms'] * 100:.3f}" for m in pairs),
             lowq_shape_rms_pct=" / ".join(f"{m['lowq_rms'] * 100:.3f}" for m in pairs),
+            eps_pct=" / ".join(f"{m['eps'] * 100:+.4f}" for m in pairs),
+            s_fit=" / ".join(f"{m['s_fit']:.4f}" for m in pairs),
+            shape_rms_after_qshift_pct=" / ".join(f"{m['shape_rms_fit'] * 100:.3f}" for m in pairs),
+            lowq_shape_rms_after_qshift_pct=" / ".join(f"{m['lowq_rms_fit'] * 100:.3f}" for m in pairs),
+            backbone_peak_shift_pct=" / ".join(_peak_txt(m, "") for m in pairs),
             flags="; ".join(x for x, b in (("scale", bad_scale), ("shape", bad_rms)) if b),
         )
         cells[sample] = (row["scale"], _BAD if bad_scale else _CELL,
                          " / ".join(f"{m['shape_rms'] * 100:.3f} %" for m in pairs),
                          _BAD if bad_rms else _CELL,
-                         " / ".join(f"{m['lowq_rms'] * 100:.3f} %" for m in pairs))
+                         " / ".join(f"{m['lowq_rms'] * 100:.3f} %" for m in pairs),
+                         " / ".join(f"{m['eps'] * 100:+.3f} %" for m in pairs),
+                         " / ".join(f"{m['shape_rms_fit'] * 100:.3f} %" for m in pairs),
+                         " / ".join(f"{m['lowq_rms_fit'] * 100:.3f} %" for m in pairs),
+                         " / ".join(_peak_txt(m, " %") for m in pairs))
         for m in pairs:
             points.append({"sample": sample, "time": m["time"], "scale": m["scale"],
                            "shape_rms": m["shape_rms"]})
         rows.append(row)
 
     def column(k, out_index):
-        return [cells.get(o["id"]["index"], ("",) * 5)[k] for o in ctx.outputs_list[out_index]]
+        return [cells.get(o["id"]["index"], ("",) * 9)[k] for o in ctx.outputs_list[out_index]]
 
     if failed:
         status = (f"✘ {len(failed)} sample(s) failed the checks; nothing can be written until "
@@ -204,6 +228,7 @@ def analyze_passes(_values, store):
         status = (f"✔ All {len(rows)} sample(s) pass the checks (same Q grid, poni, mask, "
                   f"polarization, npt, wavelength). {n_flagged} highlighted.")
     return (column(0, 0), column(1, 1), column(2, 2), column(3, 3), column(4, 4),
+            column(5, 5), column(6, 6), column(7, 7), column(8, 8),
             {"rows": rows, "points": points, "failed": failed}, status)
 
 
@@ -259,12 +284,17 @@ def _difference_figure(sample, q, res, mode):
     I1 = passes[0]["I"]
     fig = go.Figure()
     scaled = mode != "raw"
+    titles = {"scaled": "Scale-corrected difference", "raw": "Raw difference",
+              "qshift": "Residual after the Q-shift fit"}
     if scaled:
         fig.add_hrect(y0=-0.1, y1=0.1, fillcolor="#2ca02c", opacity=0.12, line_width=0,
                       annotation_text="±0.1 %", annotation_position="top left",
                       annotation_font=dict(size=9, color="#2ca02c"))
     for n, (p, m) in enumerate(zip(passes[1:], pairs), start=2):
-        if scaled:
+        if mode == "qshift":
+            y = qshift_residual(q, I1, p["I"], m["s_fit"], m["eps"]) * 100
+            name = f"I{n}/({m['s_fit']:.4f}·I1(Q(1{m['eps'] * 100:+.3f} %))) − 1"
+        elif scaled:
             with np.errstate(divide="ignore", invalid="ignore"):
                 y = (p["I"] / (m["scale"] * I1) - 1) * 100
             name = f"I{n}/({m['scale']:.4f}·I1) − 1"
@@ -275,7 +305,7 @@ def _difference_figure(sample, q, res, mode):
                         line=dict(width=1, color=azimuth_color(n - 1)))
     fig.add_hline(y=0, line=dict(color="#888", width=1))
     fig.update_layout(
-        title=dict(text="Scale-corrected difference" if scaled else "Raw difference",
+        title=dict(text=titles.get(mode, titles["scaled"]),
                    x=0.5, font=dict(size=14)),
         xaxis_title="Q (Å⁻¹)", yaxis_title="Δ (%)" if scaled else "ΔI (a.u.)",
         template="plotly_white", margin=dict(l=60, r=15, t=40, b=45),
