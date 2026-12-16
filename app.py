@@ -22,6 +22,7 @@ import callbacks.callbacks_ptable
 import callbacks.callbacks_transmission
 import callbacks.callbacks_batch_swaxs
 import callbacks.callbacks_merging
+import callbacks.callbacks_passes
 import callbacks.callbacks_gisaxs
 import callbacks.callbacks_resonant
 import callbacks.callbacks_multipos

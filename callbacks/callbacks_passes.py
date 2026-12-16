@@ -1,0 +1,360 @@
+"""
+Dash callbacks for the "Combine passes" section of the SWAXS Merging tab.
+The logic (grouping, checks, metrics, averaging) is in utils/passes_utils.py.
+"""
+
+from __future__ import annotations
+
+import os
+from datetime import datetime
+
+import plotly.graph_objects as go
+from dash import ALL, Input, Output, State, callback, ctx, dcc, html, no_update
+from dash.exceptions import PreventUpdate
+
+from callbacks._shared import azimuth_color, error_figure, register_folder_browse_callback
+from utils.batch_utils import filter_excluded
+from utils.passes_utils import (
+    SCALE_LIMIT, RMS_LIMIT, SCALE_RANGE,
+    PassCheckError, analyze_group, format_average, format_gap, group_passes,
+    metrics_csv, write_text,
+)
+
+for _id in ("comb-folder-input", "comb-output-folder"):
+    register_folder_browse_callback(_id)
+
+_CELL = {"padding": "4px 8px", "borderBottom": "1px solid #eee", "verticalAlign": "top",
+         "fontSize": "0.8rem"}
+_BAD = {**_CELL, "backgroundColor": "#f8d7da", "color": "#842029", "fontWeight": "600"}
+_ROW_FLAG = {"backgroundColor": "#fff3cd"}
+
+
+def _fmt_time(iso: str) -> str:
+    return datetime.fromisoformat(iso).strftime("%m-%d %H:%M:%S")
+
+
+def _blank(message):
+    fig = go.Figure()
+    fig.add_annotation(text=message, xref="paper", yref="paper", x=0.5, y=0.5,
+                       showarrow=False, font=dict(size=13, color="#6c757d"))
+    fig.update_layout(xaxis_visible=False, yaxis_visible=False, template="plotly_white",
+                      margin=dict(l=10, r=10, t=30, b=10))
+    return fig
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 1.  Load and group
+# ─────────────────────────────────────────────────────────────────────────────
+
+@callback(
+    Output("comb-groups-store", "data"),
+    Output("comb-load-status", "children"),
+    Input("comb-load-btn", "n_clicks"),
+    State("comb-folder-input", "value"),
+    State("comb-exclude-input", "value"),
+    prevent_initial_call=True,
+)
+def load_passes(n_clicks, folder, exclude_text):
+    if not n_clicks:
+        raise PreventUpdate
+    if not folder or not os.path.isdir(folder):
+        return no_update, f"✘ Folder not found: {folder}"
+    names = sorted(f for f in os.listdir(folder)
+                   if f.lower().endswith(".chi") and os.path.isfile(os.path.join(folder, f)))
+    kept = filter_excluded(names, (exclude_text or "").split(","))
+    groups, ignored = group_passes(kept)
+    if not groups:
+        return no_update, f"✘ No .chi files with a _YYYYMMDD-HHMMSS_ timestamp in {folder}"
+    counts = [len(v) for v in groups.values()]
+    msg = (f"✔ {len(kept)} .chi file(s) → {len(groups)} sample(s): "
+           f"{counts.count(2)} with 2 passes, {counts.count(1)} with 1, "
+           f"{sum(c > 2 for c in counts)} with more than 2")
+    if len(names) > len(kept):
+        msg += f"; {len(names) - len(kept)} excluded"
+    if ignored:
+        msg += f"\n   ignored (no timestamp): {', '.join(ignored)}"
+    return {"folder": folder, "groups": groups}, msg
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 2.  Table (structure only; metric cells are filled by analyze_passes)
+# ─────────────────────────────────────────────────────────────────────────────
+
+@callback(
+    Output("comb-table", "children"),
+    Output("comb-plot-sample", "options"),
+    Output("comb-plot-sample", "value"),
+    Input("comb-groups-store", "data"),
+    prevent_initial_call=True,
+)
+def render_table(store):
+    if not store:
+        raise PreventUpdate
+    head = html.Tr([html.Th(h, style={**_CELL, "position": "sticky", "top": 0,
+                                      "backgroundColor": "#f1f3f5"})
+                    for h in ("Sample", "Passes (tick to include)", "N", "Gap",
+                              "Scale", "Shape RMS", "Low-Q RMS")])
+    rows = []
+    for sample, files in store["groups"].items():
+        n = len(files)
+        gaps = ", ".join(format_gap(a["time"], b["time"]) for a, b in zip(files, files[1:]))
+        flag = "" if n == 2 else (" ⚑ single pass" if n == 1 else f" ⚑ {n} passes")
+        ident = {"index": sample}
+        rows.append(html.Tr([
+            html.Td([html.B(sample), html.Span(flag, style={"color": "#997404"})], style=_CELL),
+            html.Td(dcc.Checklist(
+                id={"type": "comb-sel", **ident},
+                options=[{"label": f" {_fmt_time(f['time'])}  {f['name']}", "value": f["name"]}
+                         for f in files],
+                value=[f["name"] for f in files],
+                inputStyle={"marginRight": "4px"},
+                labelStyle={"display": "block", "whiteSpace": "nowrap"},
+            ), style=_CELL),
+            html.Td(str(n), style=_CELL),
+            html.Td(gaps or "—", style=_CELL),
+            html.Td("…", id={"type": "comb-scale", **ident}, style=_CELL),
+            html.Td("…", id={"type": "comb-rms", **ident}, style=_CELL),
+            html.Td("…", id={"type": "comb-lowq", **ident}, style=_CELL),
+        ], style=_ROW_FLAG if n != 2 else {}))
+    table = html.Table([html.Thead(head), html.Tbody(rows)],
+                       style={"width": "100%", "borderCollapse": "collapse"})
+    samples = list(store["groups"])
+    return table, samples, samples[0]
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 3.  Checks + metrics, recomputed whenever the ticked files change
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _selection():
+    """{sample: [ticked names]} from the comb-sel checklists in this callback."""
+    return {item["id"]["index"]: item.get("value") or [] for item in ctx.inputs_list[0]}
+
+
+@callback(
+    Output({"type": "comb-scale", "index": ALL}, "children"),
+    Output({"type": "comb-scale", "index": ALL}, "style"),
+    Output({"type": "comb-rms", "index": ALL}, "children"),
+    Output({"type": "comb-rms", "index": ALL}, "style"),
+    Output({"type": "comb-lowq", "index": ALL}, "children"),
+    Output("comb-metrics-store", "data"),
+    Output("comb-check-status", "children"),
+    Input({"type": "comb-sel", "index": ALL}, "value"),
+    State("comb-groups-store", "data"),
+    prevent_initial_call=True,
+)
+def analyze_passes(_values, store):
+    if not store or not ctx.inputs_list[0]:
+        raise PreventUpdate
+    selection = _selection()
+    folder = store["folder"]
+    cells = {}          # sample -> (scale, scale style, rms, rms style, lowq)
+    rows, points, failed = [], [], {}
+    n_flagged = 0
+    for sample, files in store["groups"].items():
+        chosen = selection.get(sample, [])
+        row = {
+            "sample": sample, "n_files": len(files), "n_selected": len(chosen),
+            "selected_files": "; ".join(chosen),
+            "timestamps": "; ".join(_fmt_time(f["time"]) for f in files if f["name"] in chosen),
+            "gaps": "; ".join(format_gap(a["time"], b["time"]) for a, b in zip(files, files[1:])),
+            "flags": "", "check": "ok",
+        }
+        try:
+            res = analyze_group(folder, files, chosen)
+        except (PassCheckError, OSError, ValueError) as exc:
+            failed[sample] = str(exc)
+            row["check"] = f"FAILED: {exc}"
+            cells[sample] = ("check failed", _BAD, str(exc), _BAD, "")
+            rows.append(row)
+            continue
+        pairs = res["pairs"]
+        if not pairs:
+            cells[sample] = ("—", _CELL, "—", _CELL, "—")
+            row["flags"] = "no pair" if chosen else "nothing ticked"
+            rows.append(row)
+            continue
+        bad_scale = any(abs(m["scale"] - 1) > SCALE_LIMIT for m in pairs)
+        bad_rms = any(m["shape_rms"] > RMS_LIMIT for m in pairs)
+        n_flagged += bad_scale or bad_rms
+        row.update(
+            scale=" / ".join(f"{m['scale']:.4f}" for m in pairs),
+            shape_rms_pct=" / ".join(f"{m['shape_rms'] * 100:.3f}" for m in pairs),
+            lowq_shape_rms_pct=" / ".join(f"{m['lowq_rms'] * 100:.3f}" for m in pairs),
+            flags="; ".join(x for x, b in (("scale", bad_scale), ("shape", bad_rms)) if b),
+        )
+        cells[sample] = (row["scale"], _BAD if bad_scale else _CELL,
+                         " / ".join(f"{m['shape_rms'] * 100:.3f} %" for m in pairs),
+                         _BAD if bad_rms else _CELL,
+                         " / ".join(f"{m['lowq_rms'] * 100:.3f} %" for m in pairs))
+        for m in pairs:
+            points.append({"sample": sample, "time": m["time"], "scale": m["scale"],
+                           "shape_rms": m["shape_rms"]})
+        rows.append(row)
+
+    def column(k, out_index):
+        return [cells.get(o["id"]["index"], ("",) * 5)[k] for o in ctx.outputs_list[out_index]]
+
+    if failed:
+        status = (f"✘ {len(failed)} sample(s) failed the checks; nothing can be written until "
+                  f"they're fixed or unticked:\n" +
+                  "\n".join(f"   {s}: {msg}" for s, msg in failed.items()))
+    else:
+        status = (f"✔ All {len(rows)} sample(s) pass the checks (same Q grid, poni, mask, "
+                  f"polarization, npt, wavelength). {n_flagged} highlighted.")
+    return (column(0, 0), column(1, 1), column(2, 2), column(3, 3), column(4, 4),
+            {"rows": rows, "points": points, "failed": failed}, status)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 4.  Plots
+# ─────────────────────────────────────────────────────────────────────────────
+
+@callback(
+    Output("comb-overlay-graph", "figure"),
+    Output("comb-diff-graph", "figure"),
+    Input("comb-plot-sample", "value"),
+    Input({"type": "comb-sel", "index": ALL}, "value"),
+    State("comb-groups-store", "data"),
+    prevent_initial_call=True,
+)
+def plot_sample(sample, _values, store):
+    if not store or not sample or sample not in store["groups"]:
+        raise PreventUpdate
+    chosen = {item["id"]["index"]: item.get("value") or [] for item in ctx.inputs_list[1]}
+    files = store["groups"][sample]
+    try:
+        res = analyze_group(store["folder"], files, chosen.get(sample, []))
+    except (PassCheckError, OSError, ValueError) as exc:
+        err = error_figure(f"{sample}: {exc}")
+        return err, err
+    if not res["passes"]:
+        blank = _blank("No file ticked for this sample")
+        return blank, blank
+    names = [f["name"] for f in files if f["name"] in chosen.get(sample, [])]
+    q = res["passes"][0]["q"]
+    over = go.Figure()
+    for i, (name, p) in enumerate(zip(names, res["passes"])):
+        over.add_scatter(x=q, y=p["I"], mode="lines", name=name,
+                         line=dict(width=1.2, color=azimuth_color(i)))
+    over.update_layout(title=dict(text=f"{sample}: passes", x=0.5, font=dict(size=14)),
+                       xaxis_title="Q (Å⁻¹)", yaxis_title="I (a.u.)", yaxis_type="log",
+                       template="plotly_white", margin=dict(l=60, r=15, t=40, b=45),
+                       uirevision=sample,
+                       legend=dict(x=0.98, y=0.98, xanchor="right", font=dict(size=9),
+                                   bgcolor="rgba(255,255,255,0.6)"))
+    diff = go.Figure()
+    if len(res["passes"]) < 2:
+        diff = _blank("Only one pass ticked")
+    else:
+        I1 = res["passes"][0]["I"]
+        for i, (name, p) in enumerate(zip(names[1:], res["passes"][1:]), start=1):
+            label = "(I2 − I1)/2" if len(names) == 2 else f"(I{i + 1} − I1)/2"
+            diff.add_scatter(x=q, y=(p["I"] - I1) / 2, mode="lines", name=label,
+                             line=dict(width=1, color=azimuth_color(i)))
+        diff.add_hline(y=0, line=dict(color="#aaa", width=1, dash="dot"))
+        diff.update_layout(title=dict(text="Difference", x=0.5, font=dict(size=14)),
+                           xaxis_title="Q (Å⁻¹)", yaxis_title="ΔI (a.u.)",
+                           template="plotly_white", margin=dict(l=60, r=15, t=40, b=45),
+                           uirevision=sample, showlegend=len(names) > 2)
+    return over, diff
+
+
+@callback(
+    Output("comb-summary-graph", "figure"),
+    Input("comb-metrics-store", "data"),
+    prevent_initial_call=True,
+)
+def plot_summary(metrics):
+    if not metrics or not metrics["points"]:
+        return _blank("No pairs to compare")
+    fig = go.Figure()
+    by_day = {}
+    for p in metrics["points"]:
+        t = datetime.fromisoformat(p["time"])
+        by_day.setdefault(t.strftime("%Y-%m-%d"), []).append((t, p))
+    for i, (day, pts) in enumerate(sorted(by_day.items())):
+        fig.add_scatter(
+            x=[t.hour + t.minute / 60 + t.second / 3600 for t, _ in pts],
+            y=[p["scale"] for _, p in pts], mode="markers", name=day,
+            marker=dict(size=8, color=azimuth_color(i), line=dict(width=0.5, color="white")),
+            customdata=[[p["sample"], t.strftime("%H:%M"), p["shape_rms"] * 100] for t, p in pts],
+            hovertemplate="%{customdata[0]}<br>pass 2 at %{customdata[1]}<br>"
+                          "scale %{y:.4f}<br>shape RMS %{customdata[2]:.3f} %<extra></extra>",
+        )
+    fig.add_hline(y=1, line=dict(color="#aaa", width=1, dash="dot"))
+    fig.update_layout(
+        title=dict(text="Scale (pass 2 / pass 1) vs time of day of pass 2", x=0.5,
+                   font=dict(size=13)),
+        xaxis=dict(title="Time of day (h)", range=[0, 24], dtick=3),
+        yaxis_title=f"scale (median I2/I1, Q {SCALE_RANGE[0]:g}–{SCALE_RANGE[1]:g})",
+        template="plotly_white", margin=dict(l=60, r=15, t=40, b=45),
+        legend=dict(title="date of pass 2", font=dict(size=10)),
+    )
+    return fig
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 5.  Output: averaged .chi files and the metrics CSV
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _output_folder_error(folder):
+    if not folder:
+        return "✘ Choose an output folder."
+    if not os.path.isdir(folder):
+        return f"✘ Output folder not found: {folder}"
+    return None
+
+
+@callback(
+    Output("comb-output-status", "children"),
+    Input("comb-write-btn", "n_clicks"),
+    Input("comb-csv-btn", "n_clicks"),
+    State({"type": "comb-sel", "index": ALL}, "value"),
+    State("comb-groups-store", "data"),
+    State("comb-metrics-store", "data"),
+    State("comb-output-folder", "value"),
+    State("comb-overwrite", "value"),
+    prevent_initial_call=True,
+)
+def write_outputs(_write, _csv, _values, store, metrics, out_folder, overwrite):
+    if not store or not metrics:
+        return "✘ Load a folder first."
+    err = _output_folder_error(out_folder)
+    if err:
+        return err
+    overwrite = bool(overwrite and "overwrite" in overwrite)
+
+    if ctx.triggered_id == "comb-csv-btn":
+        path = os.path.join(out_folder, "combine_passes_metrics.csv")
+        if not write_text(path, metrics_csv(metrics["rows"]), overwrite):
+            return f"✘ {os.path.basename(path)} exists; tick 'Overwrite existing files' to replace it."
+        return f"✔ Wrote {os.path.basename(path)} ({len(metrics['rows'])} samples) to {out_folder}"
+
+    if metrics["failed"]:
+        return (f"✘ Stopped: {len(metrics['failed'])} sample(s) failed the checks "
+                f"({', '.join(metrics['failed'])}). Fix or untick them first.")
+    selection = {item["id"]["index"]: item.get("value") or [] for item in ctx.states_list[0]}
+    written, skipped, empty = [], [], []
+    for sample, files in store["groups"].items():
+        chosen = selection.get(sample, [])
+        if not chosen:
+            empty.append(sample)
+            continue
+        try:
+            res = analyze_group(store["folder"], files, chosen)
+        except (PassCheckError, OSError, ValueError) as exc:
+            return f"✘ Stopped at {sample}: {exc}"
+        names = [f["name"] for f in files if f["name"] in chosen]
+        path = os.path.join(out_folder, f"{sample}_avg.chi")
+        text = format_average(sample, names, res["passes"], res["pairs"])
+        (written if write_text(path, text, overwrite) else skipped).append(os.path.basename(path))
+    msg = f"✔ Wrote {len(written)} averaged file(s) to {out_folder}"
+    if skipped:
+        msg += (f"\n⚠ {len(skipped)} already existed and were left alone (tick 'Overwrite "
+                f"existing files' to replace): {', '.join(skipped[:5])}"
+                + (" …" if len(skipped) > 5 else ""))
+    if empty:
+        msg += (f"\n   {len(empty)} sample(s) with nothing ticked: {', '.join(empty[:5])}"
+                + (" …" if len(empty) > 5 else ""))
+    return msg

@@ -140,6 +140,72 @@ def _profiles_workspace():
     )
 
 
+def _combine_passes_section():
+    hint = {"fontSize": "0.8rem", "color": "#6c757d", "marginTop": "6px"}
+    return _section(
+        "🔁 Combine passes",
+
+        dcc.Store(id="comb-groups-store"),
+        dcc.Store(id="comb-metrics-store"),
+
+        html.Div(
+            "Groups repeated passes of each sample (.chi files; sample = filename up to "
+            "_YYYYMMDD-HHMMSS_), checks they share the Q grid and integration settings "
+            "(poni, mask, polarization, npt, wavelength), compares them (scale = median "
+            "I2/I1 over Q 15–25; shape RMS = rms(I2/(scale·I1) − 1) over Q 0.5–25 and "
+            "0.5–3) and writes <sample>_avg.chi, the plain mean of the ticked files. "
+            "With more than two passes, each is compared to the first ticked one.",
+            style={**hint, "marginTop": "0", "marginBottom": "8px"},
+        ),
+        folder_picker("comb-folder-input", "/path/to/integrated .chi files"),
+        html.Div("Exclude files containing (comma-separated):",
+                 style={"fontSize": "0.8rem", "color": "#6c757d", "marginTop": "8px"}),
+        dcc.Input(id="comb-exclude-input", type="text", placeholder="e.g. dry, Kapton",
+                  debounce=True, style={"width": "100%"}),
+        dbc.Button("Load", id="comb-load-btn", color="primary", size="sm", className="mt-2"),
+        html.Div(id="comb-load-status", style={**hint, "whiteSpace": "pre-wrap"}),
+        html.Div(id="comb-check-status", style={"fontSize": "0.85rem", "marginTop": "6px",
+                                                "whiteSpace": "pre-wrap"}),
+
+        html.Div(id="comb-table", style={"maxHeight": "520px", "overflowY": "auto",
+                                         "marginTop": "10px", "border": "1px solid #dee2e6",
+                                         "borderRadius": "4px", "backgroundColor": "white"}),
+        html.Div("Yellow rows: 1 or more than 2 passes (repeats/redos); untick files to "
+                 "leave them out. Red cells: shape RMS > 0.3 % or |scale − 1| > 5 %.",
+                 style=hint),
+
+        dbc.Row([
+            dbc.Col([
+                html.Div([
+                    html.Span("Sample", style={"marginRight": "8px", "fontSize": "0.9rem"}),
+                    dcc.Dropdown(id="comb-plot-sample", clearable=False,
+                                 style={"flex": "1", "fontSize": "0.85rem"}),
+                ], style={"display": "flex", "alignItems": "center", "marginTop": "12px"}),
+                dcc.Graph(id="comb-overlay-graph", style={"height": "360px"}),
+                dcc.Graph(id="comb-diff-graph", style={"height": "300px"}),
+            ], width=7),
+            dbc.Col([
+                dcc.Graph(id="comb-summary-graph", style={"height": "420px", "marginTop": "12px"}),
+            ], width=5),
+        ]),
+
+        html.Hr(),
+        html.Div("Output folder", style={"fontSize": "0.85rem", "marginBottom": "4px"}),
+        folder_picker("comb-output-folder", "/path/to/output"),
+        dcc.Checklist(id="comb-overwrite", options=[{"label": " Overwrite existing files",
+                                                     "value": "overwrite"}],
+                      value=[], inputStyle={"marginRight": "4px"},
+                      style={"margin": "8px 0", "fontSize": "0.9rem"}),
+        html.Div([
+            dbc.Button("Write <sample>_avg.chi", id="comb-write-btn", color="success", size="sm",
+                       className="me-2"),
+            dbc.Button("Export metrics CSV", id="comb-csv-btn", color="secondary", size="sm"),
+        ]),
+        html.Div(id="comb-output-status", style={"fontSize": "0.85rem", "marginTop": "8px",
+                                                 "whiteSpace": "pre-wrap"}),
+    )
+
+
 def layout():
     return dbc.Container(
         fluid=True,
@@ -155,6 +221,7 @@ def layout():
             html.Hr(style={"marginTop": "4px"}),
 
             _profiles_workspace(),
+            _combine_passes_section(),
         ],
     )
 
