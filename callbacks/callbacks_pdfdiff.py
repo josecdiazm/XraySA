@@ -14,14 +14,18 @@ from dash.exceptions import PreventUpdate
 
 from callbacks._shared import error_figure, register_folder_browse_callback
 from utils.pdfdiff_utils import (
-    MARKERS, PDFDiffError, compute_difference, file_composition, k_factor, list_gr_files,
-    write_outputs,
+    HAS_XRAYLIB, MARKERS, S_RATIO_OK, PDFDiffError, compute_difference, compton_k,
+    file_composition, k_factor, list_gr_files, s_ratio_flag, write_outputs,
 )
 
 for _id in ("pdfd-folder", "pdfd-output-folder"):
     register_folder_browse_callback(_id)
 
 _R_RANGE = [0, 10]
+_INFO = {"fontSize": "0.85rem", "marginTop": "8px", "padding": "6px 8px", "borderRadius": "4px",
+         "whiteSpace": "pre-wrap", "backgroundColor": "#f1f3f5"}
+_INFO_AMBER = {**_INFO, "backgroundColor": "#ffd8a8", "color": "#7a4100"}
+_NO_XRAYLIB = "⚠ xraylib is not installed: k, s_k and the automatic w are unavailable (w = 1)."
 
 
 def _blank(message):
@@ -99,12 +103,36 @@ for _role in ("m", "h", "w"):
 # ─────────────────────────────────────────────────────────────────────────────
 
 def _k_text(label, comp):
+    """'K_M = 1283.04 · k_M = 0.4965' (k only with xraylib)."""
     if not comp:
         return ""
     try:
-        return f"{label} = {k_factor(comp):.2f}"
+        txt = f"K_{label} = {k_factor(comp):.2f}"
+        kq = compton_k(comp)
+        return txt + (f" · k_{label} = {kq[2]:.4f}" if kq else "")
     except PDFDiffError as exc:
         return f"✘ {exc}"
+
+
+@callback(
+    Output("pdfd-wfac", "value"),
+    Output("pdfd-wfac-src", "children"),
+    Input("pdfd-comp-h", "value"),
+    Input("pdfd-comp-w", "value"),
+    Input("pdfd-w", "value"),
+    prevent_initial_call=True,
+)
+def auto_water_factor(comp_h, comp_w, water):
+    """w = k_H/k_w whenever the H or water composition changes (editable after)."""
+    if not water:
+        return 1, "No water file: w isn't used."
+    if not HAS_XRAYLIB:
+        return 1, _NO_XRAYLIB
+    try:
+        kh, kw = compton_k(comp_h)[2], compton_k(comp_w)[2]
+    except (PDFDiffError, TypeError):
+        return 1, "⚠ can't compute k for the H or water composition; w = 1"
+    return round(kh / kw, 4), f"w = k_H/k_w = {kh:.4f}/{kw:.4f} (from xraylib; edit to override)"
 
 
 @callback(
@@ -115,6 +143,8 @@ def _k_text(label, comp):
     Output("pdfd-k-h", "children"),
     Output("pdfd-k-w", "children"),
     Output("pdfd-status", "children"),
+    Output("pdfd-s-info", "children"),
+    Output("pdfd-s-info", "style"),
     Input("pdfd-m", "value"),
     Input("pdfd-h", "value"),
     Input("pdfd-w", "value"),
@@ -124,27 +154,41 @@ def _k_text(label, comp):
     Input("pdfd-lam-m", "value"),
     Input("pdfd-lam-h", "value"),
     Input("pdfd-markers", "value"),
+    Input("pdfd-use-s", "value"),
+    Input("pdfd-s-lo", "value"),
+    Input("pdfd-s-hi", "value"),
+    Input("pdfd-wfac", "value"),
     State("pdfd-folder-store", "data"),
     prevent_initial_call=True,
 )
-def update_difference(m, h, w, comp_m, comp_h, comp_w, lam_m, lam_h, markers, folder):
-    k_texts = (_k_text("K_M", comp_m), _k_text("K_H", comp_h),
-               _k_text("K_w", comp_w) if w else "")
+def update_difference(m, h, w, comp_m, comp_h, comp_w, lam_m, lam_h, markers,
+                      use_s, s_lo, s_hi, wfac, folder):
+    k_texts = (_k_text("M", comp_m), _k_text("H", comp_h), _k_text("w", comp_w) if w else "")
+    no_xl = "" if HAS_XRAYLIB else "\n" + _NO_XRAYLIB
     if not folder or not m or not h:
         blank = _blank("Choose a sample (M) and a reference (H) .gr")
-        return (blank, blank, blank, *k_texts, "")
+        return (blank, blank, blank, *k_texts, "", no_xl.strip(), _INFO)
     try:
-        res = compute_difference(folder, m, h, w, comp_m, comp_h, comp_w, lam_m, lam_h)
+        res = compute_difference(folder, m, h, w, comp_m, comp_h, comp_w, lam_m, lam_h,
+                                 **_corrections(use_s, s_lo, s_hi, wfac, w))
     except (PDFDiffError, OSError) as exc:
         err = error_figure(str(exc))
-        return (err, err, err, *k_texts, f"✘ Not computed: {exc}")
+        return (err, err, err, *k_texts, f"✘ Not computed: {exc}", "", _INFO)
 
     uirev = f"{m}|{h}"
     r = res["r"]
+    s = res["s"]
 
     kg = _figure("K·G(r) (Å⁻², per formula unit)", uirev)
-    kg.add_scatter(x=r, y=res["KG_M"], mode="lines", name=f"K_M·G_M ({m})",
-                   line=dict(width=1.2, color="#1f77b4"))
+    kg.add_vrect(x0=res["window"][0], x1=res["window"][1], fillcolor="#adb5bd", opacity=0.15,
+                 line_width=0, annotation_text="s window", annotation_position="top left",
+                 annotation_font=dict(size=9, color="#6c757d"))
+    if res["use_s"]:
+        kg.add_scatter(x=r, y=res["KG_M"], mode="lines", name="K_M·G_M (unscaled)",
+                       line=dict(width=1, color="#1f77b4", dash="dot"), opacity=0.5)
+    kg.add_scatter(x=r, y=res["sKG_M"], mode="lines",
+                   name=(f"{s:.4f}·K_M·G_M ({m})" if res["use_s"] else f"K_M·G_M ({m})"),
+                   line=dict(width=1.3, color="#1f77b4"))
     kg.add_scatter(x=r, y=res["KG_H"], mode="lines", name=f"K_H·G_H ({h})",
                    line=dict(width=1.2, color="#ff7f0e"))
 
@@ -154,7 +198,7 @@ def update_difference(m, h, w, comp_m, comp_h, comp_w, lam_m, lam_h, markers, fo
         dlam = res["lam_M"] - res["lam_H"]
         wfig = _figure("Å⁻², per formula unit", uirev)
         wfig.add_scatter(x=r, y=res["water_term"], mode="lines",
-                         name=f"({dlam:g})·{res['K_w']:.2f}·G_water",
+                         name=f"({dlam:g})·{res['w']:.4f}·{res['K_w']:.2f}·G_water",
                          line=dict(width=1.2, color="#2ca02c"))
         if dlam == 0:
             wfig.add_annotation(text="λ_M = λ_H: the water term is zero", xref="paper",
@@ -168,8 +212,11 @@ def update_difference(m, h, w, comp_m, comp_h, comp_w, lam_m, lam_h, markers, fo
             diff.add_vline(x=x, line=dict(color="#bbb", width=1, dash="dot"),
                            annotation_text=f"{x:g}", annotation_position="top",
                            annotation_font=dict(size=9, color="#888"))
-    diff.add_scatter(x=r, y=res["dG"], mode="lines", name="ΔG(r)",
-                     line=dict(width=1.4, color="#d62728"), showlegend=False)
+    diff.add_scatter(x=r, y=res["dG_plain"], mode="lines", name="without s and w",
+                     line=dict(width=1, color="#adb5bd", dash="dot"))
+    diff.add_scatter(x=r, y=res["dG"], mode="lines",
+                     name=f"ΔG (s = {s:.4f}, w = {res['w']:.4f})",
+                     line=dict(width=1.4, color="#d62728"))
 
     water_txt = (f", water {w} (λ_M − λ_H = {res['lam_M'] - res['lam_H']:g})"
                  if w else ", no water term")
@@ -177,7 +224,29 @@ def update_difference(m, h, w, comp_m, comp_h, comp_w, lam_m, lam_h, markers, fo
     status = (f"✔ {m} minus {h}{water_txt}. Same r grid ({len(r)} points, "
               f"{r[0]:g}–{r[-1]:g} Å) and settings: qmin {s['qmin']}, qmax {s['qmax']}, "
               f"qmaxinst {s['qmaxinst']}, rpoly {s['rpoly']}.")
-    return (kg, wfig, diff, *k_texts, status)
+    return (kg, wfig, diff, *k_texts, status, *_s_info(res))
+
+
+def _corrections(use_s, s_lo, s_hi, wfac, water):
+    """Keyword arguments for compute_difference from the panel's fields."""
+    return {"use_s": bool(use_s and "on" in use_s), "window": (s_lo, s_hi),
+            "w": (wfac if water else None)}
+
+
+def _s_info(res):
+    """(text, style) of the internal-standard readout; amber when s/s_k is off."""
+    lo, hi = res["window"]
+    lines = [f"s = {res['s_fit']:.4f} (fit over {lo:g}–{hi:g} Å; window rms {res['s_rms']:.1f}, "
+             f"{res['s_rms_plain']:.1f} without s)"
+             + ("" if res["use_s"] else "  — not applied (s = 1)")]
+    if res["s_k"] is not None:
+        lines.append(f"s_k = k_H/k_M = {res['s_k']:.4f};  s/s_k = {res['s_ratio']:.3f}"
+                     + (f"  ⚠ outside {S_RATIO_OK[0]}–{S_RATIO_OK[1]}" if s_ratio_flag(res) else ""))
+    else:
+        lines.append(_NO_XRAYLIB)
+    if res["K_w"] is not None:
+        lines.append(f"w = {res['w']:.4f} ({res['w_source']})")
+    return "\n".join(lines), (_INFO_AMBER if s_ratio_flag(res) else _INFO)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -198,16 +267,21 @@ def update_difference(m, h, w, comp_m, comp_h, comp_w, lam_m, lam_h, markers, fo
     State("pdfd-lam-h", "value"),
     State("pdfd-output-folder", "value"),
     State("pdfd-overwrite", "value"),
+    State("pdfd-use-s", "value"),
+    State("pdfd-s-lo", "value"),
+    State("pdfd-s-hi", "value"),
+    State("pdfd-wfac", "value"),
     prevent_initial_call=True,
 )
 def save_difference(n_clicks, folder, m, h, w, comp_m, comp_h, comp_w, lam_m, lam_h,
-                    out_folder, overwrite):
+                    out_folder, overwrite, use_s, s_lo, s_hi, wfac):
     if not n_clicks:
         raise PreventUpdate
     if not folder:
         return "✘ Load a folder first."
     try:
-        res = compute_difference(folder, m, h, w, comp_m, comp_h, comp_w, lam_m, lam_h)
+        res = compute_difference(folder, m, h, w, comp_m, comp_h, comp_w, lam_m, lam_h,
+                                 **_corrections(use_s, s_lo, s_hi, wfac, w))
         written, skipped = write_outputs(res, out_folder,
                                          bool(overwrite and "overwrite" in overwrite))
     except (PDFDiffError, OSError) as exc:

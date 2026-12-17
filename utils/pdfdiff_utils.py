@@ -1,7 +1,7 @@
 """
 PDF differences (PDF Reduction tab, "PDF Differences" panel).
 
-    ΔG(r) = K_M·G_M − K_H·G_H − (λ_M − λ_H)·K_w·G_water
+    ΔG(r) = s·K_M·G_M − K_H·G_H − (λ_M − λ_H)·w·K_w·G_water
 
 G_M, G_H, G_water are pdfgetx3 .gr files reduced with the same settings and
 r grid. Each K converts a normalized G(r) back to an absolute weight per
@@ -10,6 +10,17 @@ formula unit (per sulfonate here):
     K = N·⟨f⟩² = (Σ nᵢ Zᵢ)² / Σ nᵢ        (N = Σ nᵢ, ⟨f⟩ = Σ nᵢ Zᵢ / N)
 
 computed from each file's own reduction composition (Q = 0 electron counts).
+
+PDFgetX3's normalization leaves each K·G scaled by roughly the coherent
+fraction k = ⟨f²⟩/(⟨f²⟩ + C) of its composition (C = Compton intensity),
+so light, Compton-heavy compositions come out damped. Two corrections:
+
+  s  internal standard: least-squares factor so that s·K_M·G_M matches
+     K_H·G_H over a window holding the polymer bond peak (default
+     1.30–1.60 Å). Compared with the Compton prediction s_k = k_H/k_M.
+  w  water factor k_H/k_w (from xraylib when installed; editable).
+
+xraylib is optional (HAS_XRAYLIB); it is not in requirements.txt.
 """
 
 from __future__ import annotations
@@ -19,6 +30,13 @@ import os
 import re
 
 import numpy as np
+
+try:
+    import xraylib
+    HAS_XRAYLIB = True
+except Exception:          # not installed
+    xraylib = None
+    HAS_XRAYLIB = False
 
 _SYMBOLS = (
     "H He Li Be B C N O F Ne Na Mg Al Si P S Cl Ar K Ca Sc Ti V Cr Mn Fe Co Ni Cu Zn "
@@ -33,6 +51,11 @@ SETTING_KEYS = ("qmin", "qmax", "qmaxinst", "rpoly")
 
 # Default ΔG(r) markers (Å).
 MARKERS = (2.0, 2.5, 2.8, 3.1, 3.7, 3.85, 4.8)
+
+S_WINDOW = (1.30, 1.60)          # default internal-standard window (Å)
+K_Q_RANGE = (15.0, 20.0)         # Q range (Å⁻¹) for the Compton factor k
+K_Q_POINTS = 51
+S_RATIO_OK = (0.7, 1.3)          # s/s_k outside this is flagged
 
 _TOKEN = re.compile(r"([A-Z][a-z]?)(\d*\.?\d*)")
 
@@ -70,6 +93,46 @@ def k_factor(text: str) -> float:
         raise PDFDiffError(f"composition {text!r} has no atoms")
     z_tot = sum(n * ATOMIC_NUMBER[e] for e, n in comp)
     return z_tot * z_tot / n_tot
+
+
+_K_CACHE: dict = {}
+
+
+def compton_k(text: str):
+    """
+    (⟨f²⟩, C, k) per atom, each averaged over Q 15–20 Å⁻¹ (51 points),
+    k = ⟨f²⟩/(⟨f²⟩ + C); f from xraylib FF_Rayl, C from SF_Compt at
+    x = Q/4π. None when xraylib isn't installed.
+    """
+    if not HAS_XRAYLIB:
+        return None
+    key = (text or "").replace(" ", "")
+    if key not in _K_CACHE:
+        comp = parse_composition(key)
+        n_tot = sum(n for _e, n in comp)
+        xs = np.linspace(*K_Q_RANGE, K_Q_POINTS) / (4 * np.pi)
+        f2 = np.mean([sum(n * xraylib.FF_Rayl(ATOMIC_NUMBER[e], x) ** 2 for e, n in comp) / n_tot
+                      for x in xs])
+        c = np.mean([sum(n * xraylib.SF_Compt(ATOMIC_NUMBER[e], x) for e, n in comp) / n_tot
+                     for x in xs])
+        _K_CACHE[key] = (float(f2), float(c), float(f2 / (f2 + c)))
+    return _K_CACHE[key]
+
+
+def fit_s(r, kg_m, kg_h, window):
+    """Least-squares s with s·K_M·G_M ≈ K_H·G_H over the window; (s, rms)."""
+    lo, hi = window
+    if not lo < hi:
+        raise PDFDiffError(f"internal-standard window needs lo < hi (got {lo}–{hi} Å)")
+    sel = (r >= lo) & (r <= hi)
+    if sel.sum() < 3:
+        raise PDFDiffError(f"fewer than 3 points in the window {lo}–{hi} Å")
+    a, b = kg_m[sel], kg_h[sel]
+    denom = float(np.sum(a * a))
+    if denom == 0:
+        raise PDFDiffError("K_M·G_M is zero over the internal-standard window")
+    s = float(np.sum(a * b) / denom)
+    return s, float(np.sqrt(np.mean((s * a - b) ** 2)))
 
 
 # ── Files ───────────────────────────────────────────────────────────────────
@@ -161,10 +224,13 @@ def check_compatible(files: dict) -> None:
 
 
 def compute_difference(folder, sample, reference, water, comp_m, comp_h, comp_w,
-                       lam_m, lam_h) -> dict:
+                       lam_m, lam_h, *, use_s=True, window=S_WINDOW, w=None) -> dict:
     """
-    All curves on the common r grid plus the K values. Raises PDFDiffError
-    when the files disagree or a water term is needed but missing.
+    All curves on the common r grid plus K, s, k and w. ΔG uses the fitted
+    s when use_s (else s = 1) and w for the water term (None = k_H/k_w when
+    xraylib is available, else 1). "dG_plain" is the uncorrected
+    K_M·G_M − K_H·G_H − (λ_M − λ_H)·K_w·G_water. Raises PDFDiffError when
+    the files disagree or a water term is needed but missing.
     """
     if not sample or not reference:
         raise PDFDiffError("choose a sample (M) and a reference (H) .gr")
@@ -197,8 +263,51 @@ def compute_difference(folder, sample, reference, water, comp_m, comp_h, comp_w,
         out["compositions"]["water"] = comp_w
     else:
         out.update(K_w=None, G_water=None, water_term=np.zeros_like(r))
-    out["dG"] = out["KG_M"] - out["KG_H"] - out["water_term"]
+    # Internal standard and Compton factors
+    try:
+        window = (float(window[0]), float(window[1]))
+    except (TypeError, ValueError, IndexError):
+        raise PDFDiffError("internal-standard window must be two numbers")
+    s_fit, s_rms = fit_s(r, out["KG_M"], out["KG_H"], window)
+    s = s_fit if use_s else 1.0
+    kq = {role: compton_k(c) for role, c in out["compositions"].items()}
+    k = {role: (v[2] if v else None) for role, v in kq.items()}
+    s_k = k["H"] / k["M"] if k["M"] and k["H"] else None
+    if w in (None, ""):
+        if water and k.get("water") and k["H"]:
+            w, w_source = k["H"] / k["water"], "k_H/k_w"
+        else:
+            w, w_source = 1.0, ("no water term" if not water else "xraylib not installed; default 1")
+    else:
+        try:
+            w = float(w)
+        except (TypeError, ValueError):
+            raise PDFDiffError(f"w must be a number (got {w!r})")
+        auto = k["H"] / k["water"] if water and k.get("water") and k["H"] else None
+        # The panel shows k_H/k_w rounded to 4 decimals; that value still counts as automatic.
+        if auto is not None and abs(w - auto) < 5e-5:
+            w_source = "k_H/k_w (xraylib)"
+        elif auto is None and w == 1.0:
+            w_source = ("no water term" if not water else
+                        "default 1 (xraylib not installed)" if not HAS_XRAYLIB else "default 1")
+        else:
+            w_source = "entered"
+    sel = (r >= window[0]) & (r <= window[1])
+    out.update(
+        use_s=use_s, s_fit=s_fit, s=s, s_rms=s_rms, window=window,
+        s_rms_plain=float(np.sqrt(np.mean((out["KG_M"][sel] - out["KG_H"][sel]) ** 2))),
+        k=k, kq=kq, s_k=s_k, s_ratio=(s_fit / s_k if s_k else None), w=w, w_source=w_source,
+        sKG_M=s * out["KG_M"], water_term_plain=out["water_term"].copy(),
+    )
+    out["water_term"] = w * out["water_term_plain"]
+    out["dG_plain"] = out["KG_M"] - out["KG_H"] - out["water_term_plain"]
+    out["dG"] = out["sKG_M"] - out["KG_H"] - out["water_term"]
     return out
+
+
+def s_ratio_flag(res: dict) -> bool:
+    """True when the fitted s is far from the Compton prediction."""
+    return res["s_ratio"] is not None and not (S_RATIO_OK[0] <= res["s_ratio"] <= S_RATIO_OK[1])
 
 
 # ── Output ──────────────────────────────────────────────────────────────────
@@ -212,11 +321,30 @@ def output_stem(res: dict) -> str:
     return f"{_stem(res['inputs']['M'])}_minus_{_stem(res['inputs']['H'])}_diff"
 
 
+def _fmt(v, spec=".4f"):
+    return "none" if v is None else format(v, spec)
+
+
 def format_diff_gr(res: dict) -> str:
+    k = res["k"]
     lines = [
         "# PDF difference computed by XraySA",
-        "# formula = dG(r) = K_M*G_M - K_H*G_H - (lambda_M - lambda_H)*K_w*G_water",
+        "# formula = dG(r) = s*K_M*G_M - K_H*G_H - (lambda_M - lambda_H)*w*K_w*G_water",
         "# K_definition = (sum n_i*Z_i)^2 / sum n_i per formula unit (per sulfonate)",
+        f"# internal_standard = {'on' if res['use_s'] else 'off (s = 1)'}",
+        f"# s = {res['s']:.6f}",
+        f"# s_fitted = {res['s_fit']:.6f}",
+        f"# s_window_A = {res['window'][0]:g}-{res['window'][1]:g}",
+        "# s_definition = least squares s*K_M*G_M = K_H*G_H over the window",
+        f"# s_window_rms = {res['s_rms']:.4f}",
+        f"# k_definition = <f^2>/(<f^2>+C) averaged over Q {K_Q_RANGE[0]:g}-{K_Q_RANGE[1]:g} "
+        f"A^-1 (xraylib FF_Rayl, SF_Compt)",
+        f"# k_M = {_fmt(k.get('M'))}",
+        f"# k_H = {_fmt(k.get('H'))}",
+        f"# k_w = {_fmt(k.get('water'))}",
+        f"# s_k = {_fmt(res['s_k'])}",
+        f"# w = {res['w']:.6f}",
+        f"# w_source = {res['w_source']}",
         f"# sample_M = {res['inputs']['M']}",
         f"# reference_H = {res['inputs']['H']}",
         f"# water = {res['inputs'].get('water', 'none')}",
@@ -230,7 +358,7 @@ def format_diff_gr(res: dict) -> str:
         f"# lambda_H = {res['lam_H']:g}",
     ]
     lines += [f"# {k} = {v}" for k, v in res["settings"].items()]
-    lines.append("#L r(A)  dG(A^-2, per formula unit)")
+    lines.append("#L r(A)  dG(A^-2, per formula unit; s and w applied as above)")
     body = "\n".join(f"{r:.6g} {g:.8g}" for r, g in zip(res["r"], res["dG"]))
     return "\n".join(lines) + "\n" + body + "\n"
 
@@ -238,8 +366,9 @@ def format_diff_gr(res: dict) -> str:
 def format_curves_csv(res: dict) -> str:
     cols = [("r_A", res["r"]), ("G_M", res["G_M"]), ("G_H", res["G_H"]),
             ("G_water", res["G_water"] if res["G_water"] is not None else None),
-            ("K_M_G_M", res["KG_M"]), ("K_H_G_H", res["KG_H"]),
-            ("water_term", res["water_term"]), ("dG", res["dG"])]
+            ("K_M_G_M", res["KG_M"]), ("s_K_M_G_M", res["sKG_M"]), ("K_H_G_H", res["KG_H"]),
+            ("water_term_unscaled", res["water_term_plain"]), ("w_water_term", res["water_term"]),
+            ("dG_unscaled", res["dG_plain"]), ("dG", res["dG"])]
     cols = [(n, c) for n, c in cols if c is not None]
     buf = io.StringIO()
     buf.write(",".join(n for n, _c in cols) + "\n")

@@ -10,7 +10,7 @@ import dash_bootstrap_components as dbc
 
 from tabs._shared import folder_picker
 from utils.pdf_utils import DATAFORMATS, DEFAULTS, HAS_PDFGETX, PDFGETX_VERSION
-from utils.pdfdiff_utils import MARKERS as DIFF_MARKERS
+from utils.pdfdiff_utils import MARKERS as DIFF_MARKERS, S_WINDOW as DIFF_S_WINDOW
 
 _SECTION_STYLE = {
     "backgroundColor": "#f8f9fa",
@@ -122,7 +122,7 @@ def _differences_panel():
         html.Hr(style={"marginTop": "24px"}),
         html.H5("PDF Differences", style={"color": "#495057"}),
         html.P(
-            "ΔG(r) = K_M·G_M − K_H·G_H − (λ_M − λ_H)·K_w·G_water on the common r grid, "
+            "ΔG(r) = s·K_M·G_M − K_H·G_H − (λ_M − λ_H)·w·K_w·G_water on the common r grid, "
             "with K = (Σnᵢ Zᵢ)² / Σnᵢ per formula unit (per sulfonate) from each file's "
             "reduction composition. The files must share the r grid and qmin, qmax, "
             "qmaxinst and rpoly.",
@@ -141,6 +141,35 @@ def _differences_panel():
                 _diff_role("m", "Sample (ion form M)"),
                 _diff_role("h", "Reference (H form)"),
                 _diff_role("w", "Water (optional)", water=True),
+                _section(
+                    "⚖️ Internal standard and water factor",
+                    dcc.Checklist(id="pdfd-use-s",
+                                  options=[{"label": " Internal standard s (fit s·K_M·G_M to "
+                                                     "K_H·G_H over the window)", "value": "on"}],
+                                  value=["on"], inputStyle={"marginRight": "4px"},
+                                  style={"fontSize": "0.9rem", "marginBottom": "6px"}),
+                    html.Div([
+                        html.Span("Window (Å)", style={"fontSize": "0.85rem", "marginRight": "6px"}),
+                        dcc.Input(id="pdfd-s-lo", type="number", value=DIFF_S_WINDOW[0],
+                                  step="any", debounce=True, style={"width": "70px"}),
+                        html.Span("–", style={"margin": "0 4px"}),
+                        dcc.Input(id="pdfd-s-hi", type="number", value=DIFF_S_WINDOW[1],
+                                  step="any", debounce=True, style={"width": "70px"}),
+                    ], style={"display": "flex", "alignItems": "center"}),
+                    html.Div(id="pdfd-s-info", style={"fontSize": "0.85rem", "marginTop": "8px",
+                                                      "padding": "6px 8px", "borderRadius": "4px",
+                                                      "whiteSpace": "pre-wrap"}),
+                    html.Div([
+                        html.Span("Water factor w", style={"fontSize": "0.85rem",
+                                                           "marginRight": "6px"}),
+                        dcc.Input(id="pdfd-wfac", type="number", value=1, step="any",
+                                  debounce=True, style={"width": "90px"}),
+                    ], style={"display": "flex", "alignItems": "center", "marginTop": "10px"}),
+                    html.Div(id="pdfd-wfac-src", style=_HINT_STYLE),
+                    html.Div("k = ⟨f²⟩/(⟨f²⟩ + C) over Q 15–20 Å⁻¹ (coherent fraction; needs "
+                             "xraylib). s_k = k_H/k_M is the Compton prediction for s; w = k_H/k_w "
+                             "scales the water term.", style=_HINT_STYLE),
+                ),
                 _section(
                     "💾 Save",
                     folder_picker("pdfd-output-folder", "/path/to/output"),
@@ -162,9 +191,9 @@ def _differences_panel():
                 html.Div(id="pdfd-status", style={"fontSize": "0.85rem", "marginBottom": "6px",
                                                   "whiteSpace": "pre-wrap"}),
                 dbc.Row([
-                    dbc.Col(_plot_card("pdfd-kg-graph", "K_M·G_M and K_H·G_H"), width=6),
+                    dbc.Col(_plot_card("pdfd-kg-graph", "s·K_M·G_M and K_H·G_H"), width=6),
                     dbc.Col(_plot_card("pdfd-water-graph",
-                                       "Water term (λ_M − λ_H)·K_w·G_water"), width=6),
+                                       "Water term (λ_M − λ_H)·w·K_w·G_water"), width=6),
                 ], className="g-3 mb-3"),
                 dcc.Checklist(id="pdfd-markers",
                               options=[{"label": f" Markers at {marker_txt} Å", "value": "show"}],
