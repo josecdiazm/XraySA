@@ -10,6 +10,7 @@ import dash_bootstrap_components as dbc
 
 from tabs._shared import folder_picker
 from utils.pdf_utils import DATAFORMATS, DEFAULTS, HAS_PDFGETX, PDFGETX_VERSION
+from utils.pdfdiff_utils import MARKERS as DIFF_MARKERS
 
 _SECTION_STYLE = {
     "backgroundColor": "#f8f9fa",
@@ -79,21 +80,110 @@ def _missing_notice():
     ], color="warning")
 
 
+def _plot_card(gid, title, height="360px"):
+    """A plot in a titled card, like the Scattering 2D & 1D tab's."""
+    return dbc.Card([
+        dbc.CardHeader(title),
+        dbc.CardBody(dcc.Graph(
+            id=gid, style={"height": height},
+            config={"displayModeBar": True,
+                    "toImageButtonOptions": {"format": "png", "scale": 4}},
+        )),
+    ])
+
+
+def _diff_role(role, title, *, water=False):
+    """Dropdown + editable composition (+ λ) + K readout for one input file."""
+    small = {"fontSize": "0.85rem", "marginRight": "6px"}
+    rows = [
+        dcc.Dropdown(id=f"pdfd-{role}", placeholder="choose a .gr file", clearable=water,
+                     style={"fontSize": "0.85rem", "marginBottom": "6px"}),
+        html.Div([
+            html.Span("Composition", style=small),
+            dcc.Input(id=f"pdfd-comp-{role}", type="text", debounce=True,
+                      placeholder="from the file's header / .cfg", style={"flex": "1"}),
+        ], style={"display": "flex", "alignItems": "center", "marginBottom": "4px"}),
+        html.Div(id=f"pdfd-comp-src-{role}", style={**_HINT_STYLE, "marginTop": "0"}),
+    ]
+    if not water:
+        rows.append(html.Div([
+            html.Span("λ (H₂O per S)", style=small),
+            dcc.Input(id=f"pdfd-lam-{role}", type="number", value=0, step="any",
+                      debounce=True, style={"width": "80px"}),
+        ], style={"display": "flex", "alignItems": "center", "marginTop": "4px"}))
+    rows.append(html.Div(id=f"pdfd-k-{role}", style={"fontSize": "0.9rem", "marginTop": "6px",
+                                                     "fontWeight": "600"}))
+    return _section(title, *rows)
+
+
+def _differences_panel():
+    marker_txt = ", ".join(f"{m:g}" for m in DIFF_MARKERS)
+    return html.Div([
+        html.Hr(style={"marginTop": "24px"}),
+        html.H5("PDF Differences", style={"color": "#495057"}),
+        html.P(
+            "ΔG(r) = K_M·G_M − K_H·G_H − (λ_M − λ_H)·K_w·G_water on the common r grid, "
+            "with K = (Σnᵢ Zᵢ)² / Σnᵢ per formula unit (per sulfonate) from each file's "
+            "reduction composition. The files must share the r grid and qmin, qmax, "
+            "qmaxinst and rpoly.",
+            style={"color": "#6c757d"},
+        ),
+        dcc.Store(id="pdfd-folder-store"),
+        dbc.Row([
+            dbc.Col([
+                _section(
+                    "📂 .gr files",
+                    folder_picker("pdfd-folder", "/path/to/processed .gr files"),
+                    dbc.Button("Load", id="pdfd-load-btn", color="primary", size="sm",
+                               className="mt-2"),
+                    html.Div(id="pdfd-load-status", style=_HINT_STYLE),
+                ),
+                _diff_role("m", "Sample (ion form M)"),
+                _diff_role("h", "Reference (H form)"),
+                _diff_role("w", "Water (optional)", water=True),
+                _section(
+                    "💾 Save",
+                    folder_picker("pdfd-output-folder", "/path/to/output"),
+                    dcc.Checklist(id="pdfd-overwrite",
+                                  options=[{"label": " Overwrite existing files",
+                                            "value": "overwrite"}],
+                                  value=[], inputStyle={"marginRight": "4px"},
+                                  style={"margin": "8px 0", "fontSize": "0.9rem"}),
+                    html.Div("Writes <M>_minus_<H>_diff.gr (header: inputs, compositions, "
+                             "K, λ, settings) and a .csv of every curve.", style=_HINT_STYLE),
+                    dbc.Button("Save", id="pdfd-save-btn", color="primary", size="sm",
+                               className="mt-2"),
+                    html.Div(id="pdfd-save-status", style={"fontSize": "0.85rem",
+                                                           "marginTop": "8px",
+                                                           "whiteSpace": "pre-wrap"}),
+                ),
+            ], width=4),
+            dbc.Col([
+                html.Div(id="pdfd-status", style={"fontSize": "0.85rem", "marginBottom": "6px",
+                                                  "whiteSpace": "pre-wrap"}),
+                dbc.Row([
+                    dbc.Col(_plot_card("pdfd-kg-graph", "K_M·G_M and K_H·G_H"), width=6),
+                    dbc.Col(_plot_card("pdfd-water-graph",
+                                       "Water term (λ_M − λ_H)·K_w·G_water"), width=6),
+                ], className="g-3 mb-3"),
+                dcc.Checklist(id="pdfd-markers",
+                              options=[{"label": f" Markers at {marker_txt} Å", "value": "show"}],
+                              value=["show"], inputStyle={"marginRight": "4px"},
+                              style={"fontSize": "0.9rem", "marginBottom": "6px"}),
+                _plot_card("pdfd-diff-graph", "ΔG(r)", height="420px"),
+            ], width=8),
+        ]),
+    ])
+
+
 def layout():
     if not HAS_PDFGETX:
-        return dbc.Container(fluid=True, children=[html.Div(_missing_notice(),
-                                                            style={"marginTop": "16px"})])
-
-    def graph(gid, title):
-        """A plot in a titled card, like the Scattering 2D & 1D tab's."""
-        return dbc.Card([
-            dbc.CardHeader(title),
-            dbc.CardBody(dcc.Graph(
-                id=gid, style={"height": "360px"},
-                config={"displayModeBar": True,
-                        "toImageButtonOptions": {"format": "png", "scale": 4}},
-            )),
+        return dbc.Container(fluid=True, children=[
+            html.Div(_missing_notice(), style={"marginTop": "16px"}),
+            _differences_panel(),
         ])
+
+    graph = _plot_card
 
     return dbc.Container(
         fluid=True,
@@ -207,6 +297,7 @@ def layout():
                     width=8,
                 ),
             ]),
+            _differences_panel(),
         ],
     )
 
