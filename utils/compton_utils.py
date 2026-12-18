@@ -1,0 +1,139 @@
+"""
+Compton (incoherent) scattering diagnostics for the PDF Reduction tab.
+
+All atomic data come from xraylib, and only from xraylib: the coherent form
+factor f(s) (FF_Rayl) and the incoherent scattering function S(s) (SF_Compt).
+Nothing here is a free knob: C(Q) follows from the composition, the energy
+and the detector efficiency eta.
+
+    s      = Q / (4 pi)                       (xraylib's momentum transfer)
+    2theta = 2 arcsin(Q lambda / (4 pi)),     lambda = HC / E
+    <f^2>  = sum_j c_j f_j^2,   <f>^2 = (sum_j c_j f_j)^2
+    BD     = (1 + (E/511)(1 - cos 2theta))^(-n)      Breit-Dirac, n = 2 or 3
+    C(Q)   = eta * BD * sum_j c_j S_j
+    k(Q)   = <f^2> / (<f^2> + C)
+
+c_j are atomic fractions. xraylib is optional: HAS_XRAYLIB is False when it
+is missing, and every function that needs it raises ComptonError.
+"""
+
+from __future__ import annotations
+
+import re
+
+import numpy as np
+
+try:
+    import xraylib
+    HAS_XRAYLIB = True
+except ImportError:  # optional dependency, not in requirements.txt
+    xraylib = None
+    HAS_XRAYLIB = False
+
+HC_KEV_A = 12.398419843320026      # same constant as utils/scattering_utils.py
+ELECTRON_REST_KEV = 510.99895
+DEFAULT_ENERGY_KEV = 74.47
+XRAYLIB_NOTE = ("xraylib is not installed, so Compton diagnostics and the explicit mode "
+                "are unavailable (pip install xraylib in the app's venv).")
+
+_TOKEN = re.compile(r"([A-Z][a-z]?)(\d+(?:\.\d*)?|\.\d+)?")
+
+
+class ComptonError(ValueError):
+    """Bad composition, bad energy, or xraylib missing."""
+
+
+def _need_xraylib():
+    if not HAS_XRAYLIB:
+        raise ComptonError(XRAYLIB_NOTE)
+
+
+def parse_composition(formula: str) -> dict[str, float]:
+    """
+    'C25.994H57.267O22.953S1Cs1' -> {'C': 25.994, 'H': 57.267, ...}.
+    A repeated element is summed ('C1H1H1' == 'C1H2'), not overwritten.
+    A missing count means 1. Whitespace is ignored.
+    """
+    text = re.sub(r"\s+", "", formula or "")
+    if not text:
+        raise ComptonError("composition is empty")
+    counts: dict[str, float] = {}
+    pos = 0
+    for m in _TOKEN.finditer(text):
+        if m.start() != pos:
+            raise ComptonError(f"can't read composition '{formula}' at '{text[pos:]}'")
+        el, n = m.group(1), m.group(2)
+        counts[el] = counts.get(el, 0.0) + (float(n) if n else 1.0)
+        pos = m.end()
+    if pos != len(text):
+        raise ComptonError(f"can't read composition '{formula}' at '{text[pos:]}'")
+    if HAS_XRAYLIB:
+        for el in counts:
+            try:
+                xraylib.SymbolToAtomicNumber(el)
+            except ValueError:
+                raise ComptonError(f"unknown element '{el}' in '{formula}'") from None
+    if any(v < 0 for v in counts.values()) or sum(counts.values()) <= 0:
+        raise ComptonError(f"composition '{formula}' has no atoms")
+    return counts
+
+
+def atomic_fractions(formula: str) -> dict[str, float]:
+    counts = parse_composition(formula)
+    total = sum(counts.values())
+    return {el: n / total for el, n in counts.items()}
+
+
+def wavelength_A(energy_keV: float) -> float:
+    if not energy_keV or energy_keV <= 0:
+        raise ComptonError(f"energy must be > 0 keV (got {energy_keV})")
+    return HC_KEV_A / energy_keV
+
+
+def two_theta(q, energy_keV: float) -> np.ndarray:
+    """Scattering angle 2theta in radians; NaN where Q exceeds 4pi/lambda."""
+    x = np.asarray(q, dtype=float) * wavelength_A(energy_keV) / (4 * np.pi)
+    with np.errstate(invalid="ignore"):
+        return np.where(np.abs(x) <= 1, 2 * np.arcsin(np.clip(x, -1, 1)), np.nan)
+
+
+def breit_dirac(q, energy_keV: float, n: int = 2) -> np.ndarray:
+    tth = two_theta(q, energy_keV)
+    return (1 + (energy_keV / ELECTRON_REST_KEV) * (1 - np.cos(tth))) ** (-float(n))
+
+
+def compton_terms(q, formula: str, energy_keV: float = DEFAULT_ENERGY_KEV, *,
+                  n: int = 2, eta: float = 1.0) -> dict[str, np.ndarray]:
+    """
+    Per-atom (atomic-fraction-weighted) scattering terms on the Q grid:
+    f2 = <f^2>, f_sq = <f>^2, S = sum c_j S_j, BD, C = eta*BD*S, k = f2/(f2+C).
+    """
+    _need_xraylib()
+    if n not in (2, 3):
+        raise ComptonError(f"Breit-Dirac exponent must be 2 or 3 (got {n})")
+    if eta is None or eta < 0:
+        raise ComptonError(f"detector efficiency eta must be >= 0 (got {eta})")
+    q = np.atleast_1d(np.asarray(q, dtype=float))
+    s = q / (4 * np.pi)
+    frac = atomic_fractions(formula)
+    f_mean = np.zeros_like(q)
+    f2 = np.zeros_like(q)
+    sinc = np.zeros_like(q)
+    for el, c in frac.items():
+        z = xraylib.SymbolToAtomicNumber(el)
+        # xraylib's scalar calls; s = 0 is valid for both (f = Z, S = 0).
+        fj = np.array([xraylib.FF_Rayl(z, float(si)) for si in s])
+        sj = np.array([xraylib.SF_Compt(z, float(si)) if si > 0 else 0.0 for si in s])
+        f_mean += c * fj
+        f2 += c * fj ** 2
+        sinc += c * sj
+    bd = breit_dirac(q, energy_keV, n)
+    C = eta * bd * sinc
+    return {"q": q, "f2": f2, "f_sq": f_mean ** 2, "S": sinc, "BD": bd, "C": C,
+            "k": f2 / (f2 + C)}
+
+
+def k_factor(q, formula: str, energy_keV: float = DEFAULT_ENERGY_KEV, *,
+             n: int = 2, eta: float = 1.0) -> np.ndarray:
+    """k(Q) = <f^2> / (<f^2> + C): the coherent share of the total per-atom scattering."""
+    return compton_terms(q, formula, energy_keV, n=n, eta=eta)["k"]

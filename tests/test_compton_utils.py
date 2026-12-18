@@ -1,0 +1,85 @@
+"""
+Unit tests for utils/compton_utils.py.
+Run from the repo root:  python -m unittest discover tests
+xraylib-dependent tests are skipped when xraylib is not installed.
+"""
+
+import os
+import sys
+import unittest
+
+import numpy as np
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from utils import compton_utils as cu  # noqa: E402
+
+Q, E = 20.0, 74.47
+
+# (formula, expected k at Q = 20 Å⁻¹, E = 74.47 keV, n = 2, eta = 1)
+K_CASES = {
+    "H hydrated":  ("C25.994H61.027O24.333S1", 0.078),
+    "Na hydrated": ("C25.994H60.427O24.533S1Na1", 0.080),
+    "Cs hydrated": ("C25.994H57.267O22.953S1Cs1", 0.290),
+    "H dry":       ("C25.994H39.627O13.633S1", 0.076),
+    "Cs dry":      ("C25.994H38.627O13.633S1Cs1", 0.328),
+}
+
+
+class TestComposition(unittest.TestCase):
+    def test_repeated_element_is_summed(self):
+        self.assertEqual(cu.parse_composition("C1H1H1"), {"C": 1.0, "H": 2.0})
+        self.assertEqual(cu.atomic_fractions("C1H1H1"), cu.atomic_fractions("C1H2"))
+
+    def test_missing_count_and_decimals(self):
+        self.assertEqual(cu.parse_composition("H2O"), {"H": 2.0, "O": 1.0})
+        self.assertEqual(cu.parse_composition("Ba0.5S1")["Ba"], 0.5)
+
+    def test_bad_formula(self):
+        for bad in ("", "c2h4", "C2-H4", "C2(H4)"):
+            with self.assertRaises(cu.ComptonError):
+                cu.parse_composition(bad)
+
+    def test_geometry(self):
+        lam = cu.wavelength_A(E)
+        self.assertAlmostEqual(lam, cu.HC_KEV_A / E)
+        tth = cu.two_theta(Q, E)
+        self.assertAlmostEqual(float(tth), 2 * np.arcsin(Q * lam / (4 * np.pi)))
+        self.assertTrue(np.isnan(cu.two_theta(1e4, E)))
+
+
+@unittest.skipUnless(cu.HAS_XRAYLIB, "xraylib not installed")
+class TestCompton(unittest.TestCase):
+    def test_k_values(self):
+        for name, (formula, expected) in K_CASES.items():
+            with self.subTest(name):
+                k = float(cu.k_factor(Q, formula, E)[0])
+                self.assertAlmostEqual(k, expected, delta=0.0015,
+                                       msg=f"{name}: k = {k:.4f}, expected ≈ {expected}")
+
+    def test_repeated_element_same_k(self):
+        q = np.linspace(0.5, 20, 7)
+        np.testing.assert_allclose(cu.k_factor(q, "C1H1H1", E), cu.k_factor(q, "C1H2", E))
+
+    def test_limits(self):
+        t = cu.compton_terms([0.0], "C1H2", E)
+        self.assertAlmostEqual(float(t["C"][0]), 0.0)      # no Compton at Q = 0
+        self.assertAlmostEqual(float(t["k"][0]), 1.0)
+        self.assertAlmostEqual(float(t["BD"][0]), 1.0)
+        # f(0) = Z: <f>^2 = ((6 + 2) / 3)^2, <f^2> = (36 + 2) / 3
+        self.assertAlmostEqual(float(t["f_sq"][0]), (8 / 3) ** 2, places=3)
+        self.assertAlmostEqual(float(t["f2"][0]), 38 / 3, places=3)
+
+    def test_eta_and_exponent(self):
+        a = cu.compton_terms([10.0], "C1H2", E, eta=1.0, n=2)
+        b = cu.compton_terms([10.0], "C1H2", E, eta=0.5, n=3)
+        self.assertAlmostEqual(float(b["C"][0]),
+                               float(0.5 * a["S"][0] * a["BD"][0] ** 1.5), places=10)
+
+    def test_unknown_element(self):
+        with self.assertRaises(cu.ComptonError):
+            cu.k_factor(Q, "Xx1C1", E)
+
+
+if __name__ == "__main__":
+    unittest.main()
