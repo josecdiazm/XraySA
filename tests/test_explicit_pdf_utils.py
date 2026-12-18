@@ -60,5 +60,131 @@ class TestAbsorption(unittest.TestCase):
         np.testing.assert_allclose(ex.absorption_factor(q, E, 0.0), 1.0)
 
 
+try:
+    from diffpy.pdfgetx import PDFConfig, PDFGetter
+    HAS_PDFGETX = True
+except ImportError:
+    HAS_PDFGETX = False
+
+COMP = "C25.994H57.267O22.953S1Cs1"
+
+
+def _toy_pattern(q):
+    """A smooth fake .chi: a broad peak plus a rising tail."""
+    return 1000 * (1 + 2 * np.exp(-((q - 1.2) / 0.4) ** 2) + 0.002 * q ** 2)
+
+
+class TestTransform(unittest.TestCase):
+    def test_matches_direct_sum_on_fft_grid(self):
+        dq = 0.0125
+        q = np.arange(40, 1601) * dq
+        F = np.sin(2.3 * q) * np.exp(-0.01 * q ** 2)
+        rstep = 0.02
+        r, G = ex.gr_from_fq(q, F, 0.0, 20.0, rstep)
+        npad = 1 << int(np.ceil(np.log2(np.ceil(np.pi / rstep / dq))))
+        r_fft = np.arange(npad) * np.pi / (npad * dq)
+        pick = r_fft[(r_fft > 0) & (r_fft < 20)][:50:7]
+        direct = 2 / np.pi * np.sin(np.outer(pick, q)) @ F * dq
+        np.testing.assert_allclose(np.interp(pick, r, G), direct, atol=2e-3)
+        # exactly on the FFT grid, the FFT equals the direct sum
+        r2, G2 = ex.gr_from_fq(q, F, 0.0, r_fft[60], r_fft[1])
+        np.testing.assert_allclose(G2[[10, 33, 60]], 2 / np.pi * np.sin(np.outer(
+            r_fft[[10, 33, 60]], q)) @ F * dq, atol=1e-10)
+
+    def test_rejects_off_grid(self):
+        with self.assertRaises(cu.ComptonError):
+            ex.gr_from_fq(np.array([0.505, 0.515, 0.525]), np.ones(3), 0, 10, 0.01)
+
+    @unittest.skipUnless(HAS_PDFGETX, "diffpy.pdfgetx not installed")
+    def test_reproduces_pdfgetx3_gr(self):
+        q = np.linspace(0.38, 25.0, 2999)
+        cfg = PDFConfig()
+        cfg.composition, cfg.dataformat = COMP, "QA"
+        cfg.qmin, cfg.qmax, cfg.qmaxinst, cfg.rpoly = 0.5, 20.0, 22.0, 1.2
+        cfg.rmin, cfg.rmax, cfg.rstep = 0.0, 30.0, 0.01
+        pg = PDFGetter(cfg)
+        pg(q, _toy_pattern(q))
+        qf, F = pg.fq
+        r_ref, G_ref = pg.gr
+        r, G = ex.gr_from_fq(qf, F, 0.0, 30.0, 0.01)
+        np.testing.assert_allclose(r, r_ref, atol=1e-12)
+        self.assertLess(np.max(np.abs(G - G_ref)), 1e-6)
+
+
+@unittest.skipUnless(cu.HAS_XRAYLIB, "xraylib not installed")
+class TestExplicitReduce(unittest.TestCase):
+    E = 74.465
+
+    def _synthetic(self, sensor=None, mm=None, alpha=2.5e-3, n=2):
+        """Build I_s and I_bg from a known S(Q): the pipeline must return it."""
+        q = np.arange(30, 2400) * 0.0111180
+        t = cu.compton_terms(q, COMP, self.E, n=n, eta=cu.detector_eta(q, self.E, sensor, mm))
+        s_minus_1 = 0.3 * np.sin(3.1 * q) * np.exp(-0.1 * q ** 2)    # < 1e-7 above 12 Å⁻¹
+        tr = ex.transmission(COMP, self.E, 1.4, 1.2)
+        Ic = (t["f_sq"] * s_minus_1 + t["f2"] + t["C"]) / alpha
+        I_bg = 500 + 50 * np.exp(-((q - 1.2) / 0.05) ** 2)
+        I_s = (Ic * ex.absorption_factor(q, self.E, tr["mu_t"])
+               * cu.oblique_factor(q, self.E, sensor, mm) + tr["T"] * I_bg)
+        return q, I_s, I_bg, s_minus_1, alpha
+
+    def test_recovers_known_S(self):
+        for sensor, mm in ((None, None), ("CdTe", 1.0)):
+            with self.subTest(sensor=sensor):
+                q, I_s, I_bg, sm1, alpha = self._synthetic(sensor, mm)
+                res = ex.explicit_reduce(q, I_s, COMP, I_bg=I_bg, energy_keV=self.E,
+                                         sensor=sensor, sensor_mm=mm, qmin=0.5, qmax=20)
+                qs, S = res["sq"]
+                np.testing.assert_allclose(S - 1, np.interp(qs, q, sm1), atol=2e-5)
+                self.assertAlmostEqual(res["info"]["alpha"], alpha, delta=alpha * 2e-5)
+                self.assertTrue(res["info"]["bgscale_is_T"])
+                self.assertAlmostEqual(res["info"]["bgscale"], res["info"]["T"])
+
+    def test_grid_poly_and_errors(self):
+        q, I_s, I_bg, _sm1, _a = self._synthetic()
+        res = ex.explicit_reduce(q, I_s, COMP, I_bg=I_bg, energy_keV=self.E)
+        qs = res["sq"][0]
+        self.assertGreaterEqual(qs[0], 0.5)
+        self.assertLessEqual(qs[-1], 20.0 + 1e-9)
+        k = qs / (qs[1] - qs[0])
+        np.testing.assert_allclose(k, np.round(k), atol=1e-6)
+        r, G = res["gr"]
+        self.assertEqual(len(r), 3001)
+        p = ex.explicit_reduce(q, I_s, COMP, I_bg=I_bg, energy_keV=self.E, poly_degree=2)
+        self.assertEqual(len(p["info"]["poly_coefficients"]), 3)
+        for bad in (dict(poly_degree=4), dict(fit_lo=25), dict(qmin=5, qmax=4)):
+            with self.subTest(bad=bad), self.assertRaises(cu.ComptonError):
+                ex.explicit_reduce(q, I_s, COMP, I_bg=I_bg, energy_keV=self.E, **bad)
+
+    def test_exposure_normalization(self):
+        q, I_s, I_bg, sm1, _a = self._synthetic()
+        # sample counted 2x as long as the blank: normalizing must undo it
+        res = ex.explicit_reduce(q, 2 * I_s, COMP, I_bg=I_bg, energy_keV=self.E,
+                                 exposure_sample=600, exposure_bg=300)
+        qs, S = res["sq"]
+        np.testing.assert_allclose(S - 1, np.interp(qs, q, sm1), atol=2e-5)
+        self.assertTrue(res["info"]["exposure_normalized"])
+
+    def test_cfg_and_files(self):
+        import tempfile
+        from utils.grcompare_utils import read_gr
+        q, I_s, I_bg, _sm1, _a = self._synthetic("CdTe", 1.0)
+        res = ex.explicit_reduce(q, I_s, COMP, I_bg=I_bg, energy_keV=self.E, n=2,
+                                 sensor="CdTe", sensor_mm=1.0)
+        cfg = ex.format_cfg(res["info"], inputfile="s_avg.chi", backgroundfile="b_avg.chi",
+                            integration={"polarization_factor": 0.99})
+        for key in ("mode = explicit_compton", "compton_breit_dirac_n = 2",
+                    "detector_sensor = CdTe 1 mm", "integration_polarization_factor = 0.99",
+                    "transmission_T = ", "mu_t = ", "alpha = ", "alpha_window = 12 20",
+                    "poly_degree = 0 (off)", "exposure_normalized = False"):
+            self.assertIn(key, cfg)
+        with tempfile.TemporaryDirectory() as d:
+            paths = ex.write_outputs(res, cfg, d, "s_avg")
+            self.assertEqual(sorted(os.path.basename(p) for p in paths),
+                             ["s_avg_cx.cfg", "s_avg_cx.fq", "s_avg_cx.gr",
+                              "s_avg_cx.iq", "s_avg_cx.sq"])
+            r, G = read_gr(os.path.join(d, "s_avg_cx.gr"))
+            np.testing.assert_allclose(G, res["gr"][1], rtol=1e-8, atol=1e-12)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -69,3 +69,233 @@ def absorption_factor(q, energy_keV: float, mu_t: float) -> np.ndarray:
     with np.errstate(invalid="ignore", divide="ignore"):
         ratio = np.where(x > 1e-12, -np.expm1(-x) / np.where(x > 1e-12, x, 1.0), 1.0 - x / 2)
     return np.exp(-mu_t) * ratio
+
+
+# ── Explicit-Compton reduction ──────────────────────────────────────────────
+CX_SUFFIX = "_cx"
+OUTPUT_KINDS = ("iq", "sq", "fq", "gr")
+DEFAULT_FIT_FROM = 12.0      # Å⁻¹; the α window runs from here to qmax
+MAX_POLY_DEGREE = 3
+_LABELS = {"iq": ("Q(Å$^{-1}$)", "alpha*Ic"), "sq": ("Q(Å$^{-1}$)", "S"),
+           "fq": ("Q(Å$^{-1}$)", "F(Å$^{-1}$)"), "gr": ("r(Å)", "G(Å$^{-2}$)")}
+
+
+def regular_grid(q, qmin: float, qmax: float) -> np.ndarray:
+    """
+    Points k·dq inside [qmin, qmax], dq = the data's mean Q step. A grid that
+    starts from Q = 0 in whole steps is what the sine FFT in gr_from_fq needs
+    (PDFgetX3 resamples the same way).
+    """
+    q = np.asarray(q, dtype=float)
+    if len(q) < 2:
+        raise ComptonError("need at least 2 data points")
+    dq = (q[-1] - q[0]) / (len(q) - 1)
+    k0, k1 = int(np.ceil(qmin / dq - 1e-9)), int(np.floor(qmax / dq + 1e-9))
+    if k1 <= k0:
+        raise ComptonError(f"no data points in Q {qmin:g}–{qmax:g} Å⁻¹")
+    return np.arange(k0, k1 + 1) * dq
+
+
+def gr_from_fq(q, F, rmin: float, rmax: float, rstep: float):
+    """
+    G(r) = (2/π) ∫ F(Q) sin(Qr) dQ for F on a regular grid q = k·dq (k ≥ 0;
+    zero below the first point). Sine transform by FFT, zero-padded to the next
+    power of two at or above (π/rstep)/dq, then linear interpolation onto
+    r = rmin, rmin+rstep, ..., rmax. This is the scheme PDFgetX3 uses, so its
+    own F(Q) gives back its own G(r).
+    """
+    q = np.asarray(q, dtype=float)
+    F = np.asarray(F, dtype=float)
+    if rstep is None or rstep <= 0 or not rmax > rmin:
+        raise ComptonError(f"bad r grid {rmin}–{rmax} step {rstep}")
+    dq = (q[-1] - q[0]) / (len(q) - 1) if len(q) > 1 else 0.0
+    if dq <= 0:
+        raise ComptonError("F(Q) needs at least 2 increasing Q points")
+    k0 = int(round(q[0] / dq))
+    if abs(k0 * dq - q[0]) > 1e-6 * dq:
+        raise ComptonError("F(Q) grid must be whole steps from Q = 0 (use regular_grid)")
+    n_min = int(np.ceil(np.pi / rstep / dq))
+    npad = 1 << int(np.ceil(np.log2(max(n_min, k0 + len(F)))))
+    buf = np.zeros(2 * npad)
+    buf[k0:k0 + len(F)] = F
+    g = -np.fft.fft(buf).imag[:npad] * (2.0 / np.pi) * dq     # Σ F_j sin(Q_j r_k) dq
+    r_fft = np.arange(npad) * np.pi / (npad * dq)
+    nr = int(round((rmax - rmin) / rstep)) + 1
+    r = rmin + rstep * np.arange(nr)
+    return r, np.interp(r, r_fft, g)
+
+
+def polarization_1d(q, energy_keV: float) -> np.ndarray:
+    """
+    Azimuthally averaged polarization factor ½(1 + cos²2θ). Used only when the
+    header says integration applied none and the user opts in; for a full
+    azimuthal average the beam's polarization fraction drops out.
+    """
+    tth = cu.two_theta(q, energy_keV)
+    return 0.5 * (1 + np.cos(tth) ** 2)
+
+
+def explicit_reduce(q, I_sample, composition: str, *, I_bg=None,
+                    energy_keV: float = cu.DEFAULT_ENERGY_KEV, n: int = 2,
+                    sensor=None, sensor_mm=None,
+                    density: float = DEFAULT_DENSITY, thickness_mm: float = DEFAULT_THICKNESS_MM,
+                    bgscale=None, fit_lo: float = DEFAULT_FIT_FROM, fit_hi=None,
+                    qmin: float = 0.5, qmax: float = 20.0,
+                    rmin: float = 0.0, rmax: float = 30.0, rstep: float = 0.01,
+                    poly_degree: int = 0, exposure_sample=None, exposure_bg=None,
+                    apply_polarization: bool = False) -> dict:
+    """
+    Explicit-Compton reduction of one pattern (Q in Å⁻¹).
+
+      0. optional: divide sample and background by their exposure (s);
+         optional (opt-in, only if integration applied none): ÷ ½(1+cos²2θ)
+      1. I_c = (I_s − bgscale·I_bg) / A(2θ) / [ε(E,2θ)/ε(E,0)]
+         (bgscale None -> T; oblique factor only with a sensor)
+      2. α: least squares α·I_c ≈ ⟨f²⟩ + C over fit_lo ≤ Q ≤ fit_hi (default qmax)
+      3. S = (α·I_c − ⟨f²⟩ − C)/⟨f⟩² + 1,  F = Q(S − 1)
+      4. optional: subtract a degree-1..3 polynomial in Q fitted to F over [qmin, qmax]
+      5. G(r) from F on the regular grid (gr_from_fq)
+
+    Returns arrays "iq" (α·I_c), "sq", "fq", "gr" as (x, y) and "info" with
+    every number the .cfg records.
+    """
+    if not 0 <= int(poly_degree) <= MAX_POLY_DEGREE:
+        raise ComptonError(f"polynomial degree must be 0–{MAX_POLY_DEGREE} (0 = off)")
+    if not 0 < qmin < qmax:
+        raise ComptonError(f"need 0 < qmin < qmax (got {qmin:g}, {qmax:g})")
+    fit_hi = qmax if fit_hi in (None, "") else float(fit_hi)
+    fit_lo = float(fit_lo)
+    if not qmin <= fit_lo < fit_hi <= qmax:
+        raise ComptonError(f"α window {fit_lo:g}–{fit_hi:g} Å⁻¹ must lie inside "
+                           f"qmin–qmax ({qmin:g}–{qmax:g})")
+    q = np.asarray(q, dtype=float)
+    qg = regular_grid(q, qmin, qmax)
+    Is = np.interp(qg, q, np.asarray(I_sample, dtype=float))
+    Ib = None if I_bg is None else np.interp(qg, q, np.asarray(I_bg, dtype=float))
+
+    tr = transmission(composition, energy_keV, density, thickness_mm)
+    b = tr["T"] if bgscale in (None, "") else float(bgscale)
+    exposure_norm = bool(exposure_sample) and (Ib is None or bool(exposure_bg))
+    if exposure_norm:
+        Is = Is / float(exposure_sample)
+        if Ib is not None:
+            Ib = Ib / float(exposure_bg)
+    if apply_polarization:
+        pol = polarization_1d(qg, energy_keV)
+        Is = Is / pol
+        if Ib is not None:
+            Ib = Ib / pol
+
+    A = absorption_factor(qg, energy_keV, tr["mu_t"])
+    obl = cu.oblique_factor(qg, energy_keV, sensor, sensor_mm)
+    Ic = (Is - (b * Ib if Ib is not None else 0.0)) / A / obl
+
+    eta = cu.detector_eta(qg, energy_keV, sensor, sensor_mm)
+    t = cu.compton_terms(qg, composition, energy_keV, n=n, eta=eta)
+    model = t["f2"] + t["C"]
+    # α·I_c ≈ model  <=>  α = Σ I_c·model / Σ I_c²
+    sel = (qg >= fit_lo) & (qg <= fit_hi)
+    den = float(np.sum(Ic[sel] ** 2))
+    if sel.sum() < 2 or den <= 0:
+        raise ComptonError(f"no usable data in the α window {fit_lo:g}–{fit_hi:g} Å⁻¹")
+    alpha = float(np.sum(Ic[sel] * model[sel]) / den)
+
+    S = (alpha * Ic - model) / t["f_sq"] + 1.0
+    F = qg * (S - 1.0)
+    poly = None
+    if int(poly_degree) > 0:
+        poly = np.polyfit(qg, F, int(poly_degree))
+        F = F - np.polyval(poly, qg)
+        S = F / qg + 1.0
+    r, G = gr_from_fq(qg, F, rmin, rmax, rstep)
+
+    info = {
+        "mode": "explicit Compton", "composition": composition, "energy_keV": energy_keV,
+        "n": int(n), "sensor": sensor if cu._sensor_set(sensor, sensor_mm) else None,
+        "sensor_mm": sensor_mm, "density": density, "thickness_mm": thickness_mm,
+        "mu_rho": tr["mu_rho"], "mu_t": tr["mu_t"], "T": tr["T"], "bgscale": b,
+        "bgscale_is_T": bgscale in (None, ""), "alpha": alpha, "fit_lo": fit_lo,
+        "fit_hi": fit_hi, "qmin": qmin, "qmax": qmax, "rmin": rmin, "rmax": rmax,
+        "rstep": rstep, "qstep": float(qg[1] - qg[0]), "poly_degree": int(poly_degree),
+        "poly_coefficients": None if poly is None else [float(c) for c in poly],
+        "exposure_sample": exposure_sample, "exposure_bg": exposure_bg,
+        "exposure_normalized": exposure_norm, "polarization_applied_here": bool(apply_polarization),
+        "k_at_qmax": float(t["k"][-1]),
+    }
+    return {"iq": (qg, alpha * Ic), "sq": (qg, S), "fq": (qg, F), "gr": (r, G),
+            "model": (qg, model), "info": info}
+
+
+def format_cfg(info: dict, *, inputfile: str, backgroundfile=None,
+               integration: dict | None = None) -> str:
+    """
+    The _cx .cfg: an INI [DEFAULT] block in PDFgetX3's layout (so the same
+    readers work), recording every setting and the corrections integration
+    already applied (never re-applied here).
+    """
+    integration = integration or {}
+    pol = integration.get("polarization_factor")
+    fmt = lambda v: "none" if v is None else (f"{v:.8g}" if isinstance(v, float) else str(v))
+    lines = [
+        "[DEFAULT]", "",
+        "# XraySA explicit-Compton reduction (numpy + xraylib; not PDFgetX3)",
+        "mode = explicit_compton",
+        f"inputfile = {inputfile}",
+        f"backgroundfiles = {backgroundfile or ''}",
+        "outputtype = iq, sq, fq, gr",
+        f"composition = {info['composition']}", "",
+        "# Compton and detector",
+        *cu.cfg_lines(energy_keV=info["energy_keV"], n=info["n"], sensor=info["sensor"],
+                      thickness_mm=info["sensor_mm"], polarization_factor=pol),
+        f"k_at_qmax = {info['k_at_qmax']:.6g}", "",
+        "# Sample absorption and background",
+        f"density_g_cm3 = {fmt(info['density'])}",
+        f"thickness_mm = {fmt(info['thickness_mm'])}",
+        f"mu_rho_cm2_g = {info['mu_rho']:.6g}",
+        f"mu_t = {info['mu_t']:.6g}",
+        f"transmission_T = {info['T']:.6g}",
+        f"bgscale = {info['bgscale']:.6g}" + (" (= T)" if info["bgscale_is_T"] else ""),
+        "absorption = flat plate, normal incidence: A = T (1 - exp(-x))/x, "
+        "x = mu_t (sec2theta - 1)",
+        f"exposure_sample_s = {fmt(info['exposure_sample'])}",
+        f"exposure_background_s = {fmt(info['exposure_bg'])}",
+        f"exposure_normalized = {info['exposure_normalized']}", "",
+        "# Normalization and transform",
+        f"alpha = {info['alpha']:.8g}",
+        f"alpha_window = {info['fit_lo']:g} {info['fit_hi']:g}",
+        "alpha_definition = least squares alpha*Ic = <f2> + C over alpha_window",
+        f"qmin = {info['qmin']:g}", f"qmax = {info['qmax']:g}",
+        f"qstep = {info['qstep']:.10g}",
+        f"poly_degree = {info['poly_degree']}" + ("" if info["poly_degree"] else " (off)"),
+        f"poly_coefficients = {fmt(info['poly_coefficients'])}",
+        f"rmin = {info['rmin']:g}", f"rmax = {info['rmax']:g}", f"rstep = {info['rstep']:g}", "",
+        "# Corrections already applied in integration (not re-applied); the",
+        "# polarization factor is integration_polarization_factor above",
+        f"integration_solid_angle = {integration.get('solid_angle', 'unknown')}",
+        f"integration_dark_subtracted = {integration.get('dark', 'unknown')}",
+        f"polarization_applied_here = {info['polarization_applied_here']}", "",
+        "# End of config " + "-" * 62,
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def write_outputs(result: dict, cfg_text: str, folder: str, stem: str) -> list[str]:
+    """<stem>_cx.iq/.sq/.fq/.gr (cfg block + '#### start data' + columns) and <stem>_cx.cfg."""
+    import os
+    if not os.path.isdir(folder):
+        raise ComptonError(f"output folder not found: {folder}")
+    base = stem if stem.endswith(CX_SUFFIX) else stem + CX_SUFFIX
+    written = []
+    for kind in OUTPUT_KINDS:
+        x, y = result[kind]
+        xl, yl = _LABELS[kind]
+        body = "\n".join(f"{a:.9g} {b:.9g}" for a, b in zip(x, y))
+        path = os.path.join(folder, f"{base}.{kind}")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(cfg_text + "\n#### start data\n#S 1\n" + f"#L {xl}  {yl}\n" + body + "\n")
+        written.append(path)
+    path = os.path.join(folder, f"{base}.cfg")
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(cfg_text)
+    written.append(path)
+    return written
