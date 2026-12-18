@@ -27,7 +27,6 @@ import callbacks.callbacks_gisaxs
 import callbacks.callbacks_resonant
 import callbacks.callbacks_multipos
 import callbacks.callbacks_pdf
-import callbacks.callbacks_pdfdiff
 
 # ── Background callback manager (for batch progress) ──────────────────────────
 _cache = diskcache.Cache("./cache")
