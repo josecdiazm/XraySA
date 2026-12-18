@@ -161,6 +161,20 @@ if HAS_PDFGETX:
 
 
     @callback(
+        Output("pdf-cx-sensor", "value"),
+        Output("pdf-cx-sensor-mm", "value"),
+        Output("pdf-cx-n", "value"),
+        Input("pdf-cx-preset", "value"),
+        prevent_initial_call=True,
+    )
+    def apply_preset(name):
+        """Fill the fields from a preset; they stay editable. Clearing it changes nothing."""
+        preset = cu.DETECTOR_PRESETS.get(name)
+        if not preset:
+            raise PreventUpdate
+        return preset["sensor"], preset["thickness_mm"], preset["n"]
+
+    @callback(
         Output("pdf-cx-energy", "value"),
         Output("pdf-cx-energy-note", "children"),
         Input("pdf-sample-store", "data"),

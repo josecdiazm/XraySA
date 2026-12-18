@@ -135,6 +135,10 @@ def compton_terms(q, formula: str, energy_keV: float = DEFAULT_ENERGY_KEV, *,
 
 # Detector sensors offered for eta (density in g/cm³).
 SENSORS = {"CdTe": 5.85, "Si": 2.329, "GaAs": 5.3176}
+# Presets fill the sensor, thickness and Breit-Dirac n; every field stays editable.
+DETECTOR_PRESETS = {
+    "28-ID-1 Pilatus3 X CdTe 2M": {"sensor": "CdTe", "thickness_mm": 1.0, "n": 2},
+}
 
 
 def compton_energy(q, energy_keV: float) -> np.ndarray:

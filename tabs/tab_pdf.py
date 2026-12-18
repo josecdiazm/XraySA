@@ -10,7 +10,9 @@ import dash_bootstrap_components as dbc
 
 from tabs._shared import folder_picker
 from utils.pdf_utils import DATAFORMATS, DEFAULTS, HAS_PDFGETX, PDFGETX_VERSION
-from utils.compton_utils import DEFAULT_ENERGY_KEV, HAS_XRAYLIB, SENSORS, XRAYLIB_NOTE
+from utils.compton_utils import (
+    DEFAULT_ENERGY_KEV, DETECTOR_PRESETS, HAS_XRAYLIB, SENSORS, XRAYLIB_NOTE,
+)
 from utils.grcompare_utils import (
     MARKERS as GRC_MARKERS, NORM_WINDOW as GRC_NORM_WINDOW, R_RANGE as GRC_R_RANGE,
 )
@@ -108,6 +110,10 @@ def _corrections_section():
             html.Div("Compton diagnostics from xraylib tables (read-only: the reduction "
                      "and saved files are unchanged).", style={**_HINT_STYLE, "marginTop": 0,
                                                                "marginBottom": "8px"}),
+            html.Div([html.Span("Detector preset", style=small),
+                      dcc.Dropdown(id="pdf-cx-preset", value=None, placeholder="none",
+                                   options=[{"label": k, "value": k} for k in DETECTOR_PRESETS],
+                                   style={"width": "260px", "fontSize": "0.85rem"})], style=row),
             html.Div([html.Span("Energy (keV)", style=small),
                       _num("pdf-cx-energy", DEFAULT_ENERGY_KEV, "90px"),
                       html.Span("Breit–Dirac n", style={**small, "marginLeft": "12px"}),
