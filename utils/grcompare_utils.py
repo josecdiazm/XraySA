@@ -1,0 +1,235 @@
+"""
+G(r) comparison (PDF Reduction tab, "G(r) comparison" panel).
+
+Overlay several .gr files, each optionally normalized to its own maximum in
+a window (default 1.30–1.60 Å, the polymer C–C/C–O bond peak), with a
+vertical offset between curves. Colour follows the ion named in the file
+name; line dash follows the formulation and the shade follows dry/hydrated.
+"""
+
+from __future__ import annotations
+
+import io
+import os
+import re
+
+import numpy as np
+import plotly.graph_objects as go
+
+NORM_WINDOW = (1.30, 1.60)
+R_RANGE = (0.0, 8.0)
+MARKERS = (2.0, 2.5, 2.8, 3.1, 3.7, 3.85, 4.8)
+
+# One colour per ion (Okabe–Ito-like, distinct in print and for colour-blind readers).
+ION_COLORS = {
+    "H": "#000000", "Na": "#E69F00", "K": "#56B4E9", "Cs": "#009E73", "Mg": "#CC79A7",
+    "Ca": "#0072B2", "Ba": "#D55E00", "Al": "#8C564B", "La": "#7B3294",
+}
+OTHER_COLORS = ["#7f7f7f", "#bcbd22", "#17becf", "#aec7e8", "#ff9896"]
+FORMULATION_DASH = ["solid", "dash", "dot", "dashdot", "longdash", "longdashdot"]
+
+
+class GrCompareError(ValueError):
+    """Message fit for the UI."""
+
+
+# ── Files ───────────────────────────────────────────────────────────────────
+
+def list_gr_files(folder: str) -> list[str]:
+    if not folder or not os.path.isdir(folder):
+        raise GrCompareError(f"folder not found: {folder}")
+    return sorted(f for f in os.listdir(folder)
+                  if f.lower().endswith(".gr") and os.path.isfile(os.path.join(folder, f)))
+
+
+def read_gr(path: str) -> tuple[np.ndarray, np.ndarray]:
+    """(r, G) from a pdfgetx3 .gr (data after '#### start data') or a plain 2-column file."""
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        lines = fh.read().splitlines()
+    start = next((i + 1 for i, l in enumerate(lines) if l.startswith("#### start data")), 0)
+    rows = []
+    for line in lines[start:]:
+        s = line.strip()
+        if not s or s.startswith("#") or s.startswith("["):
+            continue
+        parts = s.split()
+        try:
+            rows.append((float(parts[0]), float(parts[1])))
+        except (ValueError, IndexError):
+            if start:          # inside the data block a bad line is an error
+                raise GrCompareError(f"{os.path.basename(path)}: can't read line {s!r}")
+            rows = []          # plain file: skip header-like lines before the data
+    if len(rows) < 3:
+        raise GrCompareError(f"{os.path.basename(path)}: no data")
+    d = np.array(rows)
+    return d[:, 0], d[:, 1]
+
+
+# ── Names → ion, formulation, state ─────────────────────────────────────────
+
+def label(name: str) -> str:
+    stem = os.path.splitext(os.path.basename(name))[0]
+    return stem[:-4] if stem.endswith("_avg") else stem
+
+
+def classify(name: str) -> dict:
+    """
+    {"ion", "formulation", "state"} from tokens of the file name, e.g.
+    SPMA_GDMA_5_Cs_dry_avg.gr → Cs, SPMA_GDMA_5, dry. The ion is the first
+    underscore-separated token that is exactly an ion symbol (so 'H' isn't
+    matched inside 'hydrated').
+    """
+    tokens = label(name).split("_")
+    ion_i = next((i for i, t in enumerate(tokens) if t in ION_COLORS), None)
+    ion = tokens[ion_i] if ion_i is not None else None
+    low = [t.lower() for t in tokens]
+    state = "hydrated" if "hydrated" in low else "dry" if "dry" in low else None
+    formulation = "_".join(tokens[:ion_i]) if ion_i else None
+    return {"ion": ion, "formulation": formulation, "state": state}
+
+
+def _lighten(hex_color: str, amount: float) -> str:
+    h = hex_color.lstrip("#")
+    rgb = [int(h[i:i + 2], 16) for i in (0, 2, 4)]
+    rgb = [round(c + (255 - c) * amount) for c in rgb]
+    return "#" + "".join(f"{c:02x}" for c in rgb)
+
+
+def styles(names: list[str]) -> dict:
+    """name -> {"color", "dash"}: colour by ion, dash by formulation, lighter if hydrated."""
+    info = {n: classify(n) for n in names}
+    forms = sorted({i["formulation"] for i in info.values() if i["formulation"]})
+    other = iter(OTHER_COLORS * 10)
+    out = {}
+    for n in names:
+        i = info[n]
+        color = ION_COLORS[i["ion"]] if i["ion"] else next(other)
+        if i["state"] == "hydrated":
+            color = _lighten(color, 0.45)
+        dash = (FORMULATION_DASH[forms.index(i["formulation"]) % len(FORMULATION_DASH)]
+                if i["formulation"] else "solid")
+        out[n] = {"color": color, "dash": dash, **i}
+    return out
+
+
+# ── Curves and figure ───────────────────────────────────────────────────────
+
+def _window_max(r, g, window):
+    lo, hi = window
+    sel = (r >= lo) & (r <= hi)
+    if sel.sum() < 1:
+        raise GrCompareError(f"no points in the window {lo:g}–{hi:g} Å")
+    return float(np.max(g[sel]))
+
+
+def prepare_curves(folder, names, *, normalize=True, window=NORM_WINDOW, offset=0.0):
+    """
+    [{"name", "label", "r", "y", "scale"}] in the given order, plus a list of
+    warnings for files that were skipped. y = G/scale + i·offset, where scale
+    is the maximum in the window (1 when not normalizing).
+    """
+    try:
+        lo, hi = float(window[0]), float(window[1])
+        offset = float(offset or 0)
+    except (TypeError, ValueError):
+        raise GrCompareError("window and offset must be numbers")
+    if normalize and not lo < hi:
+        raise GrCompareError(f"normalization window needs lo < hi (got {lo:g}–{hi:g} Å)")
+    curves, warnings = [], []
+    for name in names:
+        try:
+            r, g = read_gr(os.path.join(folder, name))
+            scale = _window_max(r, g, (lo, hi)) if normalize else 1.0
+            if normalize and scale <= 0:
+                raise GrCompareError(f"maximum in {lo:g}–{hi:g} Å is {scale:.3g} (≤ 0); can't normalize")
+        except (GrCompareError, OSError) as exc:
+            warnings.append(f"{name}: {exc}")
+            continue
+        i = len(curves)
+        curves.append({"name": name, "label": label(name), "r": r, "G": g, "scale": scale,
+                       "y": g / scale + i * offset, "offset": i * offset})
+    return curves, warnings
+
+
+def build_figure(curves, *, normalize=True, window=NORM_WINDOW, r_range=R_RANGE,
+                 markers=True, uirevision="grcompare"):
+    st = styles([c["name"] for c in curves])
+    fig = go.Figure()
+    if normalize:
+        fig.add_vrect(x0=window[0], x1=window[1], fillcolor="#adb5bd", opacity=0.15,
+                      line_width=0)
+    if markers:
+        for i, x in enumerate(MARKERS):
+            # Close neighbours (e.g. 3.7 / 3.85) get their labels pushed apart.
+            near_next = i + 1 < len(MARKERS) and MARKERS[i + 1] - x < 0.3
+            near_prev = i > 0 and x - MARKERS[i - 1] < 0.3
+            pos = "top left" if near_next else "top right" if near_prev else "top"
+            fig.add_vline(x=x, line=dict(color="#bbb", width=1, dash="dot"),
+                          annotation_text=f"{x:g}", annotation_position=pos,
+                          annotation_font=dict(size=9, color="#888"))
+    for c in curves:
+        s = st[c["name"]]
+        fig.add_scatter(x=c["r"], y=c["y"], mode="lines", name=c["label"],
+                        line=dict(color=s["color"], dash=s["dash"], width=1.5))
+    fig.update_layout(
+        xaxis=dict(title="r (Å)", range=list(r_range)),
+        yaxis_title=("G(r) / max in %g–%g Å" % tuple(window)) if normalize else "G(r) (Å⁻²)",
+        template="plotly_white", margin=dict(l=70, r=20, t=30, b=50), uirevision=uirevision,
+        legend=dict(font=dict(size=10), bgcolor="rgba(255,255,255,0.7)"),
+    )
+    return fig
+
+
+# ── Export ──────────────────────────────────────────────────────────────────
+
+def curves_csv(curves, r_range=None) -> str:
+    """
+    Plotted data (normalized and offset). Wide (one r column) when all files
+    share the r grid, otherwise long (file, r, y). Restricted to r_range if given.
+    """
+    def cut(c):
+        if r_range is None:
+            return c["r"], c["y"]
+        sel = (c["r"] >= r_range[0]) & (c["r"] <= r_range[1])
+        return c["r"][sel], c["y"][sel]
+
+    buf = io.StringIO()
+    cut_curves = [(c, *cut(c)) for c in curves]
+    same = all(len(r) == len(cut_curves[0][1]) and np.allclose(r, cut_curves[0][1], rtol=0, atol=1e-9)
+               for _c, r, _y in cut_curves)
+    buf.write("# G(r) comparison exported by XraySA\n")
+    for c in curves:
+        buf.write(f"# {c['label']}: scale (divided by) = {c['scale']:.6g}, offset = {c['offset']:g}\n")
+    if same:
+        buf.write("r_A," + ",".join(c["label"] for c in curves) + "\n")
+        r0 = cut_curves[0][1]
+        for i in range(len(r0)):
+            buf.write(f"{r0[i]:.6g}," + ",".join(f"{y[i]:.8g}" for _c, _r, y in cut_curves) + "\n")
+    else:
+        buf.write("file,r_A,y\n")
+        for c, r, y in cut_curves:
+            for ri, yi in zip(r, y):
+                buf.write(f"{c['label']},{ri:.6g},{yi:.8g}\n")
+    return buf.getvalue()
+
+
+def export(fig, curves, folder, stem, formats, overwrite, r_range=None):
+    """Write <stem>.png/.svg/.csv. Returns (written, skipped-existing)."""
+    if not folder or not os.path.isdir(folder):
+        raise GrCompareError(f"output folder not found: {folder}")
+    stem = (stem or "").strip() or "gr_comparison"
+    if os.sep in stem:
+        raise GrCompareError("file name must not contain a path separator")
+    written, skipped = [], []
+    for fmt in formats:
+        path = os.path.join(folder, f"{stem}.{fmt}")
+        if os.path.exists(path) and not overwrite:
+            skipped.append(os.path.basename(path))
+            continue
+        if fmt == "csv":
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(curves_csv(curves, r_range))
+        else:
+            fig.write_image(path, format=fmt, width=1100, height=650, scale=(3 if fmt == "png" else 1))
+        written.append(os.path.basename(path))
+    return written, skipped

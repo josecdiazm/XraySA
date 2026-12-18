@@ -10,6 +10,9 @@ import dash_bootstrap_components as dbc
 
 from tabs._shared import folder_picker
 from utils.pdf_utils import DATAFORMATS, DEFAULTS, HAS_PDFGETX, PDFGETX_VERSION
+from utils.grcompare_utils import (
+    MARKERS as GRC_MARKERS, NORM_WINDOW as GRC_NORM_WINDOW, R_RANGE as GRC_R_RANGE,
+)
 
 _SECTION_STYLE = {
     "backgroundColor": "#f8f9fa",
@@ -79,10 +82,103 @@ def _missing_notice():
     ], color="warning")
 
 
+def _num(id_, value, width="70px"):
+    return dcc.Input(id=id_, type="number", value=value, step="any", debounce=True,
+                     style={"width": width})
+
+
+def _gr_compare_panel():
+    small = {"fontSize": "0.85rem", "marginRight": "6px"}
+    row = {"display": "flex", "alignItems": "center", "marginBottom": "6px"}
+    marker_txt = ", ".join(f"{m:g}" for m in GRC_MARKERS)
+    return html.Div([
+        html.Hr(style={"marginTop": "24px"}),
+        html.H5("G(r) comparison", style={"color": "#495057"}),
+        html.P("Overlay .gr files, each normalized to its own maximum in a window (the "
+               "polymer bond peak by default), with an optional offset between curves. Colour "
+               "follows the ion in the file name, line dash the formulation, and lighter shades "
+               "mark hydrated samples.", style={"color": "#6c757d"}),
+        dcc.Store(id="grc-folder-store"),
+        dbc.Row([
+            dbc.Col([
+                _section(
+                    "📂 .gr files",
+                    folder_picker("grc-folder", "/path/to/processed .gr files"),
+                    dbc.Button("Load", id="grc-load-btn", color="primary", size="sm",
+                               className="mt-2"),
+                    html.Div(id="grc-load-status", style=_HINT_STYLE),
+                    dcc.Dropdown(id="grc-files", multi=True, placeholder="choose .gr files",
+                                 style={"fontSize": "0.85rem", "marginTop": "8px"}),
+                ),
+                _section(
+                    "📏 Normalization and display",
+                    dcc.Checklist(id="grc-normalize",
+                                  options=[{"label": " Normalize each curve to its maximum in the "
+                                                     "window", "value": "on"}],
+                                  value=["on"], inputStyle={"marginRight": "4px"},
+                                  style={"fontSize": "0.9rem", "marginBottom": "6px"}),
+                    html.Div([html.Span("Window (Å)", style=small),
+                              _num("grc-norm-lo", GRC_NORM_WINDOW[0]),
+                              html.Span("–", style={"margin": "0 4px"}),
+                              _num("grc-norm-hi", GRC_NORM_WINDOW[1])], style=row),
+                    html.Div([html.Span("Offset between curves", style=small),
+                              _num("grc-offset", 0, "80px")], style=row),
+                    html.Div([html.Span("r range (Å)", style=small),
+                              _num("grc-rmin", GRC_R_RANGE[0]),
+                              html.Span("–", style={"margin": "0 4px"}),
+                              _num("grc-rmax", GRC_R_RANGE[1])], style=row),
+                    dcc.Checklist(id="grc-markers",
+                                  options=[{"label": f" Markers at {marker_txt} Å", "value": "on"}],
+                                  value=["on"], inputStyle={"marginRight": "4px"},
+                                  style={"fontSize": "0.9rem"}),
+                ),
+                _section(
+                    "💾 Export",
+                    folder_picker("grc-output-folder", "/path/to/output"),
+                    html.Div([html.Span("File name", style=small),
+                              dcc.Input(id="grc-output-stem", type="text", value="gr_comparison",
+                                        style={"width": "220px"})],
+                             style={**row, "marginTop": "8px"}),
+                    dcc.Checklist(id="grc-formats",
+                                  options=[{"label": " PNG", "value": "png"},
+                                           {"label": " SVG", "value": "svg"},
+                                           {"label": " CSV (plotted data)", "value": "csv"}],
+                                  value=["png", "svg", "csv"], inline=True,
+                                  inputStyle={"marginRight": "4px"},
+                                  labelStyle={"marginRight": "14px", "fontSize": "0.9rem"}),
+                    dcc.Checklist(id="grc-overwrite",
+                                  options=[{"label": " Overwrite existing files",
+                                            "value": "overwrite"}],
+                                  value=[], inputStyle={"marginRight": "4px"},
+                                  style={"margin": "6px 0", "fontSize": "0.9rem"}),
+                    dbc.Button("Export", id="grc-export-btn", color="primary", size="sm"),
+                    html.Div(id="grc-export-status", style={"fontSize": "0.85rem",
+                                                            "marginTop": "8px",
+                                                            "whiteSpace": "pre-wrap"}),
+                ),
+            ], width=4),
+            dbc.Col([
+                html.Div(id="grc-status", style={"fontSize": "0.85rem", "marginBottom": "6px",
+                                                 "whiteSpace": "pre-wrap"}),
+                dbc.Card([
+                    dbc.CardHeader("G(r) comparison"),
+                    dbc.CardBody(dcc.Graph(
+                        id="grc-graph", style={"height": "620px"},
+                        config={"displayModeBar": True,
+                                "toImageButtonOptions": {"format": "png", "scale": 4}},
+                    )),
+                ]),
+            ], width=8),
+        ]),
+    ])
+
+
 def layout():
     if not HAS_PDFGETX:
-        return dbc.Container(fluid=True, children=[html.Div(_missing_notice(),
-                                                            style={"marginTop": "16px"})])
+        return dbc.Container(fluid=True, children=[
+            html.Div(_missing_notice(), style={"marginTop": "16px"}),
+            _gr_compare_panel(),
+        ])
 
     def graph(gid, title):
         """A plot in a titled card, like the Scattering 2D & 1D tab's."""
@@ -207,6 +303,7 @@ def layout():
                     width=8,
                 ),
             ]),
+            _gr_compare_panel(),
         ],
     )
 
