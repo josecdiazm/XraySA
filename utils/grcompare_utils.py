@@ -26,7 +26,10 @@ ION_COLORS = {
     "Ca": "#0072B2", "Ba": "#D55E00", "Al": "#8C564B", "La": "#7B3294",
 }
 OTHER_COLORS = ["#7f7f7f", "#bcbd22", "#17becf", "#aec7e8", "#ff9896"]
-FORMULATION_DASH = ["solid", "dash", "dot", "dashdot", "longdash", "longdashdot"]
+# Fixed line style per formulation, so a formulation looks the same in every plot.
+FORMULATION_DASH = {"SPMA_GDMA_1": "solid", "SPMA_GDMA_3": "dot", "SPMA_GDMA_5": "dash",
+                    "N117": "dashdot"}
+OTHER_DASH = ["longdash", "longdashdot"]   # any other formulation, in turn
 
 
 class GrCompareError(ValueError):
@@ -85,6 +88,8 @@ def classify(name: str) -> dict:
     low = [t.lower() for t in tokens]
     state = "hydrated" if "hydrated" in low else "dry" if "dry" in low else None
     formulation = "_".join(tokens[:ion_i]) if ion_i else None
+    if formulation and re.fullmatch(r"N-?117", formulation):
+        formulation = "N117"
     return {"ion": ion, "formulation": formulation, "state": state}
 
 
@@ -96,9 +101,14 @@ def _lighten(hex_color: str, amount: float) -> str:
 
 
 def styles(names: list[str]) -> dict:
-    """name -> {"color", "dash"}: colour by ion, dash by formulation, lighter if hydrated."""
+    """
+    name -> {"color", "dash"}: colour by ion, lighter if hydrated; dash fixed per
+    formulation (FORMULATION_DASH), other formulations (or none) taking
+    longdash, then longdashdot, in name order.
+    """
     info = {n: classify(n) for n in names}
-    forms = sorted({i["formulation"] for i in info.values() if i["formulation"]})
+    others = sorted({i["formulation"] or "" for i in info.values()
+                     if i["formulation"] not in FORMULATION_DASH})
     other = iter(OTHER_COLORS * 10)
     out = {}
     for n in names:
@@ -106,8 +116,9 @@ def styles(names: list[str]) -> dict:
         color = ION_COLORS[i["ion"]] if i["ion"] else next(other)
         if i["state"] == "hydrated":
             color = _lighten(color, 0.45)
-        dash = (FORMULATION_DASH[forms.index(i["formulation"]) % len(FORMULATION_DASH)]
-                if i["formulation"] else "solid")
+        f = i["formulation"]
+        dash = (FORMULATION_DASH[f] if f in FORMULATION_DASH
+                else OTHER_DASH[others.index(f or "") % len(OTHER_DASH)])
         out[n] = {"color": color, "dash": dash, **i}
     return out
 
