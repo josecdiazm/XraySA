@@ -10,6 +10,7 @@ import dash_bootstrap_components as dbc
 
 from tabs._shared import folder_picker
 from utils.pdf_utils import DATAFORMATS, DEFAULTS, HAS_PDFGETX, PDFGETX_VERSION
+from utils.compton_utils import DEFAULT_ENERGY_KEV, HAS_XRAYLIB, SENSORS, XRAYLIB_NOTE
 from utils.grcompare_utils import (
     MARKERS as GRC_MARKERS, NORM_WINDOW as GRC_NORM_WINDOW, R_RANGE as GRC_R_RANGE,
 )
@@ -85,6 +86,69 @@ def _missing_notice():
 def _num(id_, value, width="70px"):
     return dcc.Input(id=id_, type="number", value=value, step="any", debounce=True,
                      style={"width": width})
+
+
+CX_FIT_FROM = 12.0      # default start of the high-Q window for the alpha fit (Å⁻¹)
+
+
+def _corrections_section():
+    """
+    Compton diagnostics (read-only: changes no output). Every component is
+    always in the layout so the callbacks stay wired; without xraylib the
+    Compton part is hidden behind a one-line note.
+    """
+    small = {"fontSize": "0.85rem", "marginRight": "6px"}
+    row = {"display": "flex", "alignItems": "center", "marginBottom": "6px"}
+    hidden = {} if HAS_XRAYLIB else {"display": "none"}
+    return _section(
+        "🧲 Corrections",
+        html.Div(XRAYLIB_NOTE, style={**_HINT_STYLE, "color": "#b02a37"})
+        if not HAS_XRAYLIB else None,
+        html.Div([
+            html.Div("Compton diagnostics from xraylib tables (read-only: the reduction "
+                     "and saved files are unchanged).", style={**_HINT_STYLE, "marginTop": 0,
+                                                               "marginBottom": "8px"}),
+            html.Div([html.Span("Energy (keV)", style=small),
+                      _num("pdf-cx-energy", DEFAULT_ENERGY_KEV, "90px"),
+                      html.Span("Breit–Dirac n", style={**small, "marginLeft": "12px"}),
+                      dcc.Dropdown(id="pdf-cx-n", value=2, clearable=False,
+                                   options=[{"label": "2", "value": 2},
+                                            {"label": "3", "value": 3}],
+                                   style={"width": "70px", "fontSize": "0.85rem"})], style=row),
+            html.Div(id="pdf-cx-energy-note", style={**_HINT_STYLE, "marginTop": 0,
+                                                     "marginBottom": "6px"}),
+            html.Div([html.Span("Detector η: sensor", style=small),
+                      dcc.Dropdown(id="pdf-cx-sensor", value=None, placeholder="off",
+                                   options=[{"label": m, "value": m} for m in SENSORS],
+                                   style={"width": "90px", "fontSize": "0.85rem"}),
+                      html.Span("thickness (mm)", style={**small, "marginLeft": "8px"}),
+                      _num("pdf-cx-sensor-mm", None, "70px")], style=row),
+            html.Div("η = ε(E′)/ε(E), the sensor's efficiency at the Compton-shifted energy "
+                     "relative to the elastic one. Off (η = 1) when blank.",
+                     style={**_HINT_STYLE, "marginTop": 0, "marginBottom": "8px"}),
+            html.Div("Passes folder (finds the _avg.chi source passes, optional)",
+                     style={"fontSize": "0.85rem"}),
+            folder_picker("pdf-cx-passes-folder", "/path/to/Analysis"),
+            html.Div("Beamline metadata folder (.yaml exposure, optional)",
+                     style={"fontSize": "0.85rem", "marginTop": "6px"}),
+            folder_picker("pdf-cx-meta-folder", "/path/to/Data"),
+            html.Div(id="pdf-cx-readout", style={"fontSize": "0.9rem", "fontWeight": 500,
+                                                 "margin": "10px 0 4px"}),
+            dcc.Graph(id="pdf-cx-k-graph", style={"height": "220px"},
+                      config={"displayModeBar": False}),
+            dcc.Checklist(id="pdf-cx-overlay",
+                          options=[{"label": " Overlay α·(⟨f²⟩ + C) on sample − background "
+                                             "in I(Q)", "value": "on"}],
+                          value=[], inputStyle={"marginRight": "4px"},
+                          style={"fontSize": "0.9rem", "marginTop": "6px"}),
+            html.Div([html.Span("α fit over Q from", style=small),
+                      _num("pdf-cx-fit-lo", CX_FIT_FROM, "70px"),
+                      html.Span("Å⁻¹ to qmax", style={"fontSize": "0.85rem",
+                                                      "marginLeft": "6px"})], style=row),
+            html.Div(id="pdf-cx-diag", style={"fontSize": "0.8rem", "whiteSpace": "pre-wrap",
+                                              "marginTop": "8px", "color": "#343a40"}),
+        ], style=hidden),
+    )
 
 
 def _gr_compare_panel():
@@ -260,6 +324,8 @@ def layout():
                             html.Div("Q in Å⁻¹, r in Å. bgscale is used only with a "
                                      "background. qmax ≤ qmaxinst.", style=_HINT_STYLE),
                         ),
+
+                        _corrections_section(),
 
                         _section(
                             "💾 Save",

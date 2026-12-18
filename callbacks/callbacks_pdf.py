@@ -20,6 +20,7 @@ from tabs.tab_pdf import FIELD_PARAMS, SLIDER_PARAMS
 from utils.pdf_utils import (
     DATAFORMATS, HAS_PDFGETX, PDFReductionError, inspect_chi, reduce_pdf,
 )
+from utils.compton_utils import HAS_XRAYLIB, ComptonError
 
 _PARAM_KEYS = [p[0] for p in SLIDER_PARAMS] + FIELD_PARAMS
 _COLORS = {"raw": "#1f77b4", "bg": "#ff7f0e", "sub": "#2ca02c", "curve": "#1f77b4"}
@@ -173,9 +174,17 @@ if HAS_PDFGETX:
         Input("pdf-bg-store", "data"),
         Input("pdf-composition", "value"),
         Input("pdf-dataformat", "value"),
+        # Corrections card: only the optional α·(⟨f²⟩ + C) overlay uses these.
+        Input("pdf-cx-overlay", "value"),
+        Input("pdf-cx-fit-lo", "value"),
+        Input("pdf-cx-energy", "value"),
+        Input("pdf-cx-n", "value"),
+        Input("pdf-cx-sensor", "value"),
+        Input("pdf-cx-sensor-mm", "value"),
         *[Input(f"pdf-{k}", "value") for k in _PARAM_KEYS],
     )
-    def update_reduction(sample, background, composition, dataformat, *values):
+    def update_reduction(sample, background, composition, dataformat, cx_overlay, cx_fit_lo,
+                         cx_energy, cx_n, cx_sensor, cx_mm, *values):
         if not sample:
             blank = _blank("Load a sample .chi")
             return blank, blank, blank, blank, ""
@@ -201,6 +210,16 @@ if HAS_PDFGETX:
                                mode="lines", line=dict(color=_COLORS["bg"], width=1.2))
             fig_iq.add_scatter(x=res["iq"][0], y=res["iq"][1], name="sample − background",
                                mode="lines", line=dict(color=_COLORS["sub"], width=1))
+        cx_note = ""
+        if HAS_XRAYLIB and cx_overlay and "on" in cx_overlay:
+            from callbacks.callbacks_pdf_corrections import compton_overlay
+            try:
+                cx_note = "; overlay " + compton_overlay(
+                    fig_iq, res["iq"][0], res["iq"][1], dataformat=dataformat,
+                    composition=composition, energy=cx_energy, n=cx_n, sensor=cx_sensor,
+                    mm=cx_mm, fit_lo=cx_fit_lo, qmax=params["qmax"])
+            except (ComptonError, TypeError, ValueError) as exc:
+                cx_note = f"; ✘ overlay: {exc}"
         _vline(fig_iq, to_x(float(params["qmin"])), "qmin")
         _vline(fig_iq, to_x(float(params["qmax"])), "qmax")
         _vline(fig_iq, to_x(float(params["qmaxinst"])), "qmaxinst", dash="dot")
@@ -226,7 +245,7 @@ if HAS_PDFGETX:
                   if background else ", no background")
         status = (f"✔ {sample['name']}{bg_txt}: composition {composition}, "
                   f"Q {params['qmin']}–{params['qmax']} (inst {params['qmaxinst']}), "
-                  f"rpoly {params['rpoly']}, {len(res['gr'][0])} r points")
+                  f"rpoly {params['rpoly']}, {len(res['gr'][0])} r points{cx_note}")
         return fig_iq, fig_sq, fig_fq, fig_gr, status
 
     # ─────────────────────────────────────────────────────────────────────

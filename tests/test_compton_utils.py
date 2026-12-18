@@ -26,6 +26,17 @@ K_CASES = {
 }
 
 
+class TestFitScale(unittest.TestCase):
+    def test_exact_and_window(self):
+        q = np.linspace(0, 20, 201)
+        model = 1 + q
+        target = 2.5 * model
+        target[q < 5] = 99                      # outside the window: ignored
+        self.assertAlmostEqual(cu.fit_scale(q, target, model, 12, 20), 2.5)
+        with self.assertRaises(cu.ComptonError):
+            cu.fit_scale(q, target, model, 30, 40)
+
+
 class TestComposition(unittest.TestCase):
     def test_repeated_element_is_summed(self):
         self.assertEqual(cu.parse_composition("C1H1H1"), {"C": 1.0, "H": 2.0})
@@ -92,6 +103,20 @@ class TestCompton(unittest.TestCase):
         self.assertIn("integration_polarization_factor = 0.99", lines)
         none = cu.cfg_lines(energy_keV=74.465, n=2, eta=1.0)
         self.assertIn("integration_polarization_factor = none", none)
+
+    def test_detector_eta(self):
+        q = np.array([0.0, 10.0, 20.0])
+        self.assertEqual(cu.detector_eta(q, E, None, None), 1.0)
+        self.assertEqual(cu.detector_eta(q, E, "CdTe", ""), 1.0)
+        thin = cu.detector_eta(q, E, "Si", 0.45)
+        self.assertAlmostEqual(float(thin[0]), 1.0)          # no shift at Q = 0
+        self.assertGreater(float(thin[2]), float(thin[1]))   # lower E' -> absorbed better
+        self.assertGreater(float(thin[2]), 1.0)
+        thick = cu.detector_eta(q, E, "CdTe", 1.0)
+        self.assertLess(abs(float(thick[2]) - 1), abs(float(thin[2]) - 1))
+        self.assertLess(float(cu.compton_energy(20.0, E)[()]), E)
+        with self.assertRaises(cu.ComptonError):
+            cu.detector_eta(q, E, "Ge", 1.0)
 
     def test_unknown_element(self):
         with self.assertRaises(cu.ComptonError):

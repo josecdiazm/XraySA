@@ -111,7 +111,7 @@ def compton_terms(q, formula: str, energy_keV: float = DEFAULT_ENERGY_KEV, *,
     _need_xraylib()
     if n not in (2, 3):
         raise ComptonError(f"Breit-Dirac exponent must be 2 or 3 (got {n})")
-    if eta is None or eta < 0:
+    if eta is None or np.any(np.asarray(eta, dtype=float) < 0):
         raise ComptonError(f"detector efficiency eta must be >= 0 (got {eta})")
     q = np.atleast_1d(np.asarray(q, dtype=float))
     s = q / (4 * np.pi)
@@ -131,6 +131,62 @@ def compton_terms(q, formula: str, energy_keV: float = DEFAULT_ENERGY_KEV, *,
     C = eta * bd * sinc
     return {"q": q, "f2": f2, "f_sq": f_mean ** 2, "S": sinc, "BD": bd, "C": C,
             "k": f2 / (f2 + C)}
+
+
+# Detector sensors offered for eta (density in g/cm³).
+SENSORS = {"CdTe": 5.85, "Si": 2.329, "GaAs": 5.3176}
+
+
+def compton_energy(q, energy_keV: float) -> np.ndarray:
+    """Energy (keV) of photons Compton-scattered to the 2theta of Q."""
+    tth = two_theta(q, energy_keV)
+    return energy_keV / (1 + (energy_keV / ELECTRON_REST_KEV) * (1 - np.cos(tth)))
+
+
+def sensor_efficiency(energy_keV, material: str, thickness_mm: float) -> np.ndarray:
+    """Absorbed (photoelectric) fraction 1 - exp(-(mu/rho)_photo rho t) at normal incidence."""
+    _need_xraylib()
+    if material not in SENSORS:
+        raise ComptonError(f"unknown sensor material '{material}'")
+    if thickness_mm is None or thickness_mm <= 0:
+        raise ComptonError(f"sensor thickness must be > 0 mm (got {thickness_mm})")
+    e = np.atleast_1d(np.asarray(energy_keV, dtype=float))
+    mu_rho = np.array([xraylib.CS_Photo_CP(material, float(x)) for x in e])
+    return 1 - np.exp(-mu_rho * SENSORS[material] * thickness_mm / 10.0)
+
+
+def detector_eta(q, energy_keV: float, material: str | None, thickness_mm) -> np.ndarray | float:
+    """
+    eta(Q) = eps(E'(Q)) / eps(E): how much better (or worse) the sensor
+    detects the Compton-shifted photons than the elastic ones. Only this
+    ratio changes C relative to <f^2>. 1.0 when material or thickness is blank.
+    """
+    if not material or thickness_mm in (None, "") or float(thickness_mm) <= 0:
+        return 1.0
+    q = np.atleast_1d(np.asarray(q, dtype=float))
+    eps0 = float(sensor_efficiency(energy_keV, material, float(thickness_mm))[0])
+    e_c = compton_energy(q, energy_keV)
+    eta = np.ones_like(q)
+    ok = np.isfinite(e_c)
+    eta[ok] = sensor_efficiency(e_c[ok], material, float(thickness_mm)) / eps0
+    return eta
+
+
+def fit_scale(q, target, model, q_lo: float, q_hi: float) -> float:
+    """
+    Least-squares a minimizing sum (a*model - target)^2 over q_lo <= Q <= q_hi:
+    a = sum(model*target) / sum(model^2). Raises ComptonError on an empty window.
+    """
+    q = np.asarray(q, dtype=float)
+    t = np.asarray(target, dtype=float)
+    m = np.asarray(model, dtype=float)
+    sel = (q >= q_lo) & (q <= q_hi) & np.isfinite(t) & np.isfinite(m)
+    if sel.sum() < 2:
+        raise ComptonError(f"no data to fit in Q {q_lo:g}–{q_hi:g} Å⁻¹")
+    den = float(np.sum(m[sel] ** 2))
+    if den <= 0:
+        raise ComptonError("model is zero in the fit window")
+    return float(np.sum(m[sel] * t[sel]) / den)
 
 
 def cfg_lines(*, energy_keV: float, n: int, eta: float, polarization_factor=None,
