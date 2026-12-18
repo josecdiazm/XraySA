@@ -76,6 +76,23 @@ class TestCompton(unittest.TestCase):
         self.assertAlmostEqual(float(b["C"][0]),
                                float(0.5 * a["S"][0] * a["BD"][0] ** 1.5), places=10)
 
+    def test_incoherent_function_limit(self):
+        # S(Z, s) -> Z at large s. Light elements are there by s = 3;
+        # heavy ones (inner shells) only by s ~ 10.
+        for el, s, rel in (("H", 3, 0.001), ("C", 3, 0.01), ("O", 3, 0.01),
+                           ("Na", 3, 0.02), ("Cs", 10, 0.02), ("Ba", 10, 0.02)):
+            with self.subTest(el):
+                z = cu.xraylib.SymbolToAtomicNumber(el)
+                t = cu.compton_terms([4 * np.pi * s], f"{el}1", E)
+                self.assertAlmostEqual(float(t["S"][0]), z, delta=rel * z)
+
+    def test_cfg_lines_record_n(self):
+        lines = cu.cfg_lines(energy_keV=74.465, n=3, eta=0.9, polarization_factor=0.99)
+        self.assertIn("compton_breit_dirac_n = 3", lines)
+        self.assertIn("integration_polarization_factor = 0.99", lines)
+        none = cu.cfg_lines(energy_keV=74.465, n=2, eta=1.0)
+        self.assertIn("integration_polarization_factor = none", none)
+
     def test_unknown_element(self):
         with self.assertRaises(cu.ComptonError):
             cu.k_factor(Q, "Xx1C1", E)

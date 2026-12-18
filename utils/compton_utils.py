@@ -133,6 +133,25 @@ def compton_terms(q, formula: str, energy_keV: float = DEFAULT_ENERGY_KEV, *,
             "k": f2 / (f2 + C)}
 
 
+def cfg_lines(*, energy_keV: float, n: int, eta: float, polarization_factor=None,
+              source: str = "xraylib") -> list[str]:
+    """
+    'key = value' lines recording the Compton settings in an output .cfg:
+    energy, Breit-Dirac exponent n, detector efficiency eta, the atomic-data
+    source, and the polarization factor integration already applied (never
+    re-applied here). Used only by the explicit mode's outputs.
+    """
+    version = getattr(xraylib, "__version__", "?") if HAS_XRAYLIB else "missing"
+    pol = "none" if polarization_factor is None else f"{polarization_factor:g}"
+    return [
+        f"compton_energy_keV = {energy_keV:.6g}",
+        f"compton_breit_dirac_n = {int(n)}",
+        f"compton_eta = {eta:.6g}",
+        f"compton_tables = {source} {version} (FF_Rayl, SF_Compt)",
+        f"integration_polarization_factor = {pol}",
+    ]
+
+
 def k_factor(q, formula: str, energy_keV: float = DEFAULT_ENERGY_KEV, *,
              n: int = 2, eta: float = 1.0) -> np.ndarray:
     """k(Q) = <f^2> / (<f^2> + C): the coherent share of the total per-atom scattering."""
