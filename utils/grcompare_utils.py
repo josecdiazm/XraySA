@@ -178,12 +178,17 @@ def build_figure(curves, *, normalize=True, window=NORM_WINDOW, r_range=R_RANGE,
             fig.add_vline(x=x, line=dict(color="#bbb", width=1, dash="dot"),
                           annotation_text=f"{x:g}", annotation_position=pos,
                           annotation_font=dict(size=9, color="#888"))
+    lo, hi = r_range
     for c in curves:
         s = st[c["name"]]
-        fig.add_scatter(x=c["r"], y=c["y"], mode="lines", name=c["label"],
+        # Plot only the r range, so autoscale / double-click returns to it, not to r_max.
+        sel = (c["r"] >= lo) & (c["r"] <= hi)
+        fig.add_scatter(x=c["r"][sel], y=c["y"][sel], mode="lines", name=c["label"],
                         line=dict(color=s["color"], dash=s["dash"], width=1.5))
     fig.update_layout(
-        xaxis=dict(title="r (Å)", range=list(r_range)),
+        # Own uirevision: zoom is kept while browsing curves, but a new r range resets it.
+        xaxis=dict(title="r (Å)", range=list(r_range), uirevision=f"{lo:g}-{hi:g}"),
+        yaxis_uirevision=f"{lo:g}-{hi:g}",
         yaxis_title=("G(r) / max in %g–%g Å" % tuple(window)) if normalize else "G(r) (Å⁻²)",
         template="plotly_white", margin=dict(l=70, r=20, t=30, b=50), uirevision=uirevision,
         legend=dict(font=dict(size=10), bgcolor="rgba(255,255,255,0.7)"),
