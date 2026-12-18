@@ -98,11 +98,15 @@ class TestCompton(unittest.TestCase):
                 self.assertAlmostEqual(float(t["S"][0]), z, delta=rel * z)
 
     def test_cfg_lines_record_n(self):
-        lines = cu.cfg_lines(energy_keV=74.465, n=3, eta=0.9, polarization_factor=0.99)
+        lines = cu.cfg_lines(energy_keV=74.465, n=3, sensor="CdTe", thickness_mm=1.0,
+                             polarization_factor=0.99)
         self.assertIn("compton_breit_dirac_n = 3", lines)
         self.assertIn("integration_polarization_factor = 0.99", lines)
-        none = cu.cfg_lines(energy_keV=74.465, n=2, eta=1.0)
+        self.assertIn("detector_sensor = CdTe 1 mm", lines)
+        self.assertTrue(any(l.startswith("detector_oblique_correction = data /") for l in lines))
+        none = cu.cfg_lines(energy_keV=74.465, n=2)
         self.assertIn("integration_polarization_factor = none", none)
+        self.assertIn("detector_oblique_correction = none", none)
 
     def test_detector_eta(self):
         q = np.array([0.0, 10.0, 20.0])
@@ -111,12 +115,31 @@ class TestCompton(unittest.TestCase):
         thin = cu.detector_eta(q, E, "Si", 0.45)
         self.assertAlmostEqual(float(thin[0]), 1.0)          # no shift at Q = 0
         self.assertGreater(float(thin[2]), float(thin[1]))   # lower E' -> absorbed better
-        self.assertGreater(float(thin[2]), 1.0)
         thick = cu.detector_eta(q, E, "CdTe", 1.0)
         self.assertLess(abs(float(thick[2]) - 1), abs(float(thin[2]) - 1))
         self.assertLess(float(cu.compton_energy(20.0, E)[()]), E)
         with self.assertRaises(cu.ComptonError):
             cu.detector_eta(q, E, "Ge", 1.0)
+        # same single eps(E, 2θ) as the oblique factor: eta = eps(E', 2θ) / eps(E, 2θ)
+        tth = cu.two_theta(20.0, E)
+        ec = cu.compton_energy(20.0, E)
+        direct = (cu.sensor_efficiency(ec, "CdTe", 1.0, tth)
+                  / cu.sensor_efficiency(E, "CdTe", 1.0, tth))
+        self.assertAlmostEqual(float(thick[2]), float(direct[0]), places=12)
+
+    def test_oblique_factor(self):
+        q = np.array([0.0, 3.0, 20.0])
+        self.assertEqual(cu.oblique_factor(q, E, None, None), 1.0)
+        f = cu.oblique_factor(q, E, "CdTe", 1.0)
+        self.assertAlmostEqual(float(f[0]), 1.0)
+        self.assertTrue(np.all(np.diff(f) > 0))            # longer path at higher 2θ
+        mu = cu.xraylib.CS_Photo_CP("CdTe", E) * cu.SENSORS["CdTe"] * 0.1
+        tth = cu.two_theta(20.0, E)
+        expect = (1 - np.exp(-mu / np.cos(tth))) / (1 - np.exp(-mu))
+        self.assertAlmostEqual(float(f[2]), float(expect), places=12)
+        self.assertAlmostEqual(float(f[2]), 1.0443, delta=5e-4)
+        # thinner sensor -> bigger angular effect
+        self.assertGreater(float(cu.oblique_factor([20.0], E, "CdTe", 0.5)[0]), float(f[2]))
 
     def test_unknown_element(self):
         with self.assertRaises(cu.ComptonError):

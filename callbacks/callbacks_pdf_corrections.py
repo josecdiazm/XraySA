@@ -53,7 +53,11 @@ def compton_overlay(fig, q_data, iq, *, dataformat, composition, energy, n, sens
     """
     q_A = _q_to_A(q_data, dataformat)
     t = _terms(q_A, composition, energy, n, sensor, mm)
-    model = t["f2"] + t["C"]
+    # With a sensor set, the model is drawn in the measured frame: multiplied by
+    # the oblique-incidence factor eps(E,2θ)/eps(E,0) the explicit mode divides out.
+    obl = cu.oblique_factor(q_A, float(energy), sensor, mm)
+    model = (t["f2"] + t["C"]) * obl
+    t = {**t, "C": t["C"] * obl}
     lo, hi = float(fit_lo), float(qmax)
     if not lo < hi:
         raise cu.ComptonError(f"α fit window needs Q from < qmax (got {lo:g}–{hi:g})")
@@ -226,7 +230,9 @@ if HAS_PDFGETX:
         k = float(tq["k"][0])
         eta_txt = ""
         if sensor and mm:
-            eta_txt = f", η = {float(np.atleast_1d(_eta([qmax], float(energy), sensor, mm))[0]):.4f}"
+            eta_txt = (f", η = {float(np.atleast_1d(_eta([qmax], float(energy), sensor, mm))[0]):.4f}"
+                   f", oblique ε(2θ)/ε(0) = "
+                   f"{float(np.atleast_1d(cu.oblique_factor([qmax], float(energy), sensor, mm))[0]):.4f}")
         readout = (f"Compton share at Qmax ({qmax:g} Å⁻¹): {(1 - k) * 100:.1f} % "
                    f"(k = {k:.3f}{eta_txt})")
         uirev = (sample or {}).get("name", "k")

@@ -147,32 +147,66 @@ def compton_energy(q, energy_keV: float) -> np.ndarray:
     return energy_keV / (1 + (energy_keV / ELECTRON_REST_KEV) * (1 - np.cos(tth)))
 
 
-def sensor_efficiency(energy_keV, material: str, thickness_mm: float) -> np.ndarray:
-    """Absorbed (photoelectric) fraction 1 - exp(-(mu/rho)_photo rho t) at normal incidence."""
+def _sensor_set(material, thickness_mm) -> bool:
+    return bool(material) and thickness_mm not in (None, "") and float(thickness_mm) > 0
+
+
+def sensor_efficiency(energy_keV, material: str, thickness_mm: float,
+                      two_theta_rad=0.0) -> np.ndarray:
+    """
+    eps(E, 2θ) = 1 - exp(-(mu/rho)_photo(E) rho t / cos 2θ): the photoelectric
+    absorbed fraction for a ray hitting a flat sensor that faces the sample
+    (detector normal along the beam, so the incidence angle is 2θ).
+    energy_keV and two_theta_rad broadcast against each other.
+    """
     _need_xraylib()
     if material not in SENSORS:
         raise ComptonError(f"unknown sensor material '{material}'")
     if thickness_mm is None or thickness_mm <= 0:
         raise ComptonError(f"sensor thickness must be > 0 mm (got {thickness_mm})")
-    e = np.atleast_1d(np.asarray(energy_keV, dtype=float))
-    mu_rho = np.array([xraylib.CS_Photo_CP(material, float(x)) for x in e])
-    return 1 - np.exp(-mu_rho * SENSORS[material] * thickness_mm / 10.0)
+    e = np.asarray(energy_keV, dtype=float)
+    tth = np.asarray(two_theta_rad, dtype=float)
+    e, tth = np.broadcast_arrays(np.atleast_1d(e), np.atleast_1d(tth))
+    mu_rho = np.array([xraylib.CS_Photo_CP(material, float(x)) for x in e.ravel()])
+    path = SENSORS[material] * thickness_mm / 10.0 / np.cos(tth.ravel())
+    return (1 - np.exp(-mu_rho * path)).reshape(e.shape)
 
 
-def detector_eta(q, energy_keV: float, material: str | None, thickness_mm) -> np.ndarray | float:
+def oblique_factor(q, energy_keV: float, material: str | None, thickness_mm):
     """
-    eta(Q) = eps(E'(Q)) / eps(E): how much better (or worse) the sensor
-    detects the Compton-shifted photons than the elastic ones. Only this
-    ratio changes C relative to <f^2>. 1.0 when material or thickness is blank.
+    eps(E, 2θ) / eps(E, 0): how much more of the elastic beam a sensor absorbs
+    at 2θ than at normal incidence. The explicit mode divides the data by it.
+    1.0 when material or thickness is blank.
     """
-    if not material or thickness_mm in (None, "") or float(thickness_mm) <= 0:
+    if not _sensor_set(material, thickness_mm):
         return 1.0
     q = np.atleast_1d(np.asarray(q, dtype=float))
-    eps0 = float(sensor_efficiency(energy_keV, material, float(thickness_mm))[0])
+    tth = two_theta(q, energy_keV)
+    out = np.full_like(q, np.nan)
+    ok = np.isfinite(tth)
+    t = float(thickness_mm)
+    eps0 = float(sensor_efficiency(energy_keV, material, t)[0])
+    out[ok] = sensor_efficiency(energy_keV, material, t, tth[ok]) / eps0
+    return out
+
+
+def detector_eta(q, energy_keV: float, material: str | None, thickness_mm):
+    """
+    eta(Q) = eps(E', 2θ) / eps(E, 2θ): how much better (or worse) the sensor
+    detects the Compton-shifted photons than the elastic ones at the same
+    angle. Only this ratio changes C relative to <f^2>; the angle itself is
+    handled by oblique_factor(). 1.0 when material or thickness is blank.
+    """
+    if not _sensor_set(material, thickness_mm):
+        return 1.0
+    q = np.atleast_1d(np.asarray(q, dtype=float))
+    tth = two_theta(q, energy_keV)
     e_c = compton_energy(q, energy_keV)
-    eta = np.ones_like(q)
-    ok = np.isfinite(e_c)
-    eta[ok] = sensor_efficiency(e_c[ok], material, float(thickness_mm)) / eps0
+    eta = np.full_like(q, np.nan)
+    ok = np.isfinite(e_c) & np.isfinite(tth)
+    t = float(thickness_mm)
+    eta[ok] = (sensor_efficiency(e_c[ok], material, t, tth[ok])
+               / sensor_efficiency(energy_keV, material, t, tth[ok]))
     return eta
 
 
@@ -193,11 +227,12 @@ def fit_scale(q, target, model, q_lo: float, q_hi: float) -> float:
     return float(np.sum(m[sel] * t[sel]) / den)
 
 
-def cfg_lines(*, energy_keV: float, n: int, eta: float, polarization_factor=None,
-              source: str = "xraylib") -> list[str]:
+def cfg_lines(*, energy_keV: float, n: int, sensor: str | None = None, thickness_mm=None,
+              polarization_factor=None, source: str = "xraylib") -> list[str]:
     """
     'key = value' lines recording the Compton settings in an output .cfg:
-    energy, Breit-Dirac exponent n, detector efficiency eta, the atomic-data
+    energy, Breit-Dirac exponent n, the detector sensor (eta and the
+    oblique-incidence factor both follow from it), the atomic-data
     source, and the polarization factor integration already applied (never
     re-applied here). Used only by the explicit mode's outputs.
     """
@@ -206,7 +241,13 @@ def cfg_lines(*, energy_keV: float, n: int, eta: float, polarization_factor=None
     return [
         f"compton_energy_keV = {energy_keV:.6g}",
         f"compton_breit_dirac_n = {int(n)}",
-        f"compton_eta = {eta:.6g}",
+        *([f"detector_sensor = {sensor} {float(thickness_mm):g} mm",
+           "detector_eps = 1 - exp(-mu_photo rho t / cos2theta) (xraylib CS_Photo_CP)",
+           "detector_eta = eps(E',2theta) / eps(E,2theta)",
+           "detector_oblique_correction = data / (eps(E,2theta) / eps(E,0))"]
+          if _sensor_set(sensor, thickness_mm) else
+          ["detector_sensor = none", "detector_eta = 1",
+           "detector_oblique_correction = none"]),
         f"compton_tables = {source} {version} (FF_Rayl, SF_Compt)",
         f"integration_polarization_factor = {pol}",
     ]
