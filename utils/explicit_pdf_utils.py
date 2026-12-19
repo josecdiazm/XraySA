@@ -262,6 +262,8 @@ def format_cfg(info: dict, *, inputfile: str, backgroundfile=None,
                       threshold_eV=info.get("threshold_eV")),
         f"k_at_qmax = {info['k_at_qmax']:.6g}", "",
         "# Sample absorption and background",
+        "transmission = not measured (no I0/I1/diode recorded; beamstop opaque); "
+        "absorption from composition + estimated rho*t",
         f"density_g_cm3 = {fmt(info['density'])}",
         f"thickness_mm = {fmt(info['thickness_mm'])}",
         f"mu_rho_cm2_g = {info['mu_rho']:.6g}",

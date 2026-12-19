@@ -159,6 +159,7 @@ class TestExplicitReduce(unittest.TestCase):
         off = ex.explicit_reduce(q, I_s, COMP, I_bg=I_bg, energy_keV=self.E)
         self.assertEqual(off["info"]["flat_b"], 0.0)
         self.assertIn("flat_term_b = off", ex.format_cfg(off["info"], inputfile="a.chi"))
+        self.assertIn("transmission = not measured", ex.format_cfg(off["info"], inputfile="a.chi"))
 
     def test_grid_poly_and_errors(self):
         q, I_s, I_bg, _sm1, _a = self._synthetic()
