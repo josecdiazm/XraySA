@@ -153,6 +153,11 @@ def _corrections_section():
                       _num("pdf-cx-fit-lo", CX_FIT_FROM, "70px"),
                       html.Span("Å⁻¹ to qmax", style={"fontSize": "0.85rem",
                                                       "marginLeft": "6px"})], style=row),
+            dcc.Checklist(id="pdf-cx-flat",
+                          options=[{"label": " Flat term b in the α fit "
+                                             "(α·I ≈ ⟨f²⟩ + C + b)", "value": "on"}],
+                          value=[], inputStyle={"marginRight": "4px"},
+                          style={"fontSize": "0.85rem"}),
             html.Div(id="pdf-cx-diag", style={"fontSize": "0.8rem", "whiteSpace": "pre-wrap",
                                               "marginTop": "8px", "color": "#343a40"}),
         ], style=hidden),

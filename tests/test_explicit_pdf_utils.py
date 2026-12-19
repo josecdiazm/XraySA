@@ -139,6 +139,27 @@ class TestExplicitReduce(unittest.TestCase):
                 self.assertTrue(res["info"]["bgscale_is_T"])
                 self.assertAlmostEqual(res["info"]["bgscale"], res["info"]["T"])
 
+    def test_flat_term(self):
+        q, I_s, I_bg, sm1, alpha = self._synthetic()
+        # a constant b0 (in <f2> units) added to the scattering: the flat fit
+        # must return b0 and the clean S; with the term off, b stays 0
+        b0 = 0.4
+        tr = ex.transmission(COMP, self.E, 1.4, 1.2)
+        I_s2 = I_s + b0 / alpha * ex.absorption_factor(q, self.E, tr["mu_t"])
+        res = ex.explicit_reduce(q, I_s2, COMP, I_bg=I_bg, energy_keV=self.E, flat_term=True)
+        info = res["info"]
+        self.assertAlmostEqual(info["flat_b"], b0, delta=1e-4)
+        self.assertAlmostEqual(info["alpha"], alpha, delta=alpha * 1e-4)
+        qs, S = res["sq"]
+        np.testing.assert_allclose(S - 1, np.interp(qs, q, sm1), atol=1e-4)
+        self.assertAlmostEqual(info["flat_b_rel_qmax"], b0 / float(res["model"][1][-1]))
+        cfg = ex.format_cfg(info, inputfile="a.chi")
+        self.assertIn("flat_term_b = 0.4", cfg)
+        self.assertIn("alpha*Ic = <f2> + C + b", cfg)
+        off = ex.explicit_reduce(q, I_s, COMP, I_bg=I_bg, energy_keV=self.E)
+        self.assertEqual(off["info"]["flat_b"], 0.0)
+        self.assertIn("flat_term_b = off", ex.format_cfg(off["info"], inputfile="a.chi"))
+
     def test_grid_poly_and_errors(self):
         q, I_s, I_bg, _sm1, _a = self._synthetic()
         res = ex.explicit_reduce(q, I_s, COMP, I_bg=I_bg, energy_keV=self.E)

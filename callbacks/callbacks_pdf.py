@@ -181,10 +181,11 @@ if HAS_PDFGETX:
         Input("pdf-cx-n", "value"),
         Input("pdf-cx-sensor", "value"),
         Input("pdf-cx-sensor-mm", "value"),
+        Input("pdf-cx-flat", "value"),
         *[Input(f"pdf-{k}", "value") for k in _PARAM_KEYS],
     )
     def update_reduction(sample, background, composition, dataformat, cx_overlay, cx_fit_lo,
-                         cx_energy, cx_n, cx_sensor, cx_mm, *values):
+                         cx_energy, cx_n, cx_sensor, cx_mm, cx_flat, *values):
         if not sample:
             blank = _blank("Load a sample .chi")
             return blank, blank, blank, blank, ""
@@ -217,7 +218,8 @@ if HAS_PDFGETX:
                 cx_note = "; overlay " + compton_overlay(
                     fig_iq, res["iq"][0], res["iq"][1], dataformat=dataformat,
                     composition=composition, energy=cx_energy, n=cx_n, sensor=cx_sensor,
-                    mm=cx_mm, fit_lo=cx_fit_lo, qmax=params["qmax"])
+                    mm=cx_mm, fit_lo=cx_fit_lo, qmax=params["qmax"],
+                    flat_term=bool(cx_flat and "on" in cx_flat))
             except (ComptonError, TypeError, ValueError) as exc:
                 cx_note = f"; ✘ overlay: {exc}"
         _vline(fig_iq, to_x(float(params["qmin"])), "qmin")

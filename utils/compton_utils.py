@@ -242,6 +242,77 @@ def fit_scale(q, target, model, q_lo: float, q_hi: float) -> float:
     return float(np.sum(m[sel] * t[sel]) / den)
 
 
+def fit_scale_offset(q, target, model, q_lo: float, q_hi: float) -> tuple[float, float]:
+    """
+    Least-squares (a, c) minimizing sum (a*model + c - target)^2 over
+    q_lo <= Q <= q_hi: a scale plus a flat offset. Raises ComptonError on an
+    empty or degenerate window.
+    """
+    q = np.asarray(q, dtype=float)
+    t = np.asarray(target, dtype=float)
+    m = np.asarray(model, dtype=float)
+    sel = (q >= q_lo) & (q <= q_hi) & np.isfinite(t) & np.isfinite(m)
+    if sel.sum() < 3 or np.ptp(m[sel]) <= 0:
+        raise ComptonError(f"cannot fit a scale and a flat term in Q {q_lo:g}–{q_hi:g} Å⁻¹")
+    a, c = np.linalg.lstsq(np.column_stack([m[sel], np.ones(sel.sum())]), t[sel], rcond=None)[0]
+    return float(a), float(c)
+
+
+_FLUOR_LINES = (("Kα1", "KA1_LINE"), ("Kα2", "KA2_LINE"), ("Kβ1", "KB1_LINE"),
+                ("Kβ3", "KB3_LINE"), ("Kβ2", "KB2_LINE"),
+                ("Lα1", "LA1_LINE"), ("Lβ1", "LB1_LINE"))
+FLUOR_WINDOW_KEV = 3.0
+
+
+def fluorescence_lines(formula: str, energy_keV: float, threshold_eV,
+                       window_keV: float = FLUOR_WINDOW_KEV) -> list[dict]:
+    """
+    Fluorescence lines of the composition's elements that the beam can excite
+    (edge below energy_keV), each tagged against the detector threshold:
+    'partly counted' within ±window_keV of it, 'counted' above, 'rejected' below.
+    xraylib LineEnergy / EdgeEnergy. Empty when the threshold is unknown.
+    """
+    _need_xraylib()
+    if threshold_eV in (None, ""):
+        return []
+    thr = float(threshold_eV) / 1000
+    out = []
+    for el in parse_composition(formula):
+        z = xraylib.SymbolToAtomicNumber(el)
+        for label, const in _FLUOR_LINES:
+            shell = xraylib.K_SHELL if label.startswith("K") else xraylib.L3_SHELL
+            try:
+                e_line = xraylib.LineEnergy(z, getattr(xraylib, const))
+                edge = xraylib.EdgeEnergy(z, shell)
+            except ValueError:
+                continue
+            if e_line <= 0 or edge >= energy_keV:
+                continue
+            status = ("partly counted" if abs(e_line - thr) <= window_keV
+                      else "counted" if e_line > thr else "rejected")
+            out.append({"element": el, "line": label, "energy_keV": float(e_line),
+                        "status": status})
+    return out
+
+
+def fluorescence_note(formula: str, energy_keV: float, threshold_eV) -> str:
+    """One line listing fluorescence lines within ±3 keV of (or above) the threshold."""
+    lines = fluorescence_lines(formula, energy_keV, threshold_eV)
+    if threshold_eV in (None, ""):
+        return ""
+    parts = []
+    for status in ("partly counted", "counted"):
+        sel = [f"{l['element']} {l['line']} {l['energy_keV']:.2f}" for l in lines
+               if l["status"] == status]
+        if sel:
+            parts.append(f"{status}: " + ", ".join(sel) + " keV")
+    if not parts:
+        return (f"Fluorescence: no line of the composition within ±{FLUOR_WINDOW_KEV:g} keV "
+                "of the threshold or above it (all rejected).")
+    return (f"Fluorescence vs threshold {float(threshold_eV) / 1000:g} keV "
+            f"(±{FLUOR_WINDOW_KEV:g} keV = partly counted): " + "; ".join(parts) + ".")
+
+
 def cfg_lines(*, energy_keV: float, n: int, sensor: str | None = None, thickness_mm=None,
               polarization_factor=None, threshold_eV=None,
               source: str = "xraylib") -> list[str]:

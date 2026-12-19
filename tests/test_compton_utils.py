@@ -111,6 +111,32 @@ class TestCompton(unittest.TestCase):
         thr = cu.cfg_lines(energy_keV=74.465, n=2, threshold_eV=37000)
         self.assertIn("detector_threshold_eV = 37000 (recorded, not modeled)", thr)
 
+    def test_fit_scale_offset(self):
+        q = np.linspace(0, 20, 200)
+        m = 1 + np.exp(-q / 4)
+        a, c = cu.fit_scale_offset(q, 3.0 * m + 0.25, m, 10, 20)
+        self.assertAlmostEqual(a, 3.0, places=9)
+        self.assertAlmostEqual(c, 0.25, places=9)
+        with self.assertRaises(cu.ComptonError):
+            cu.fit_scale_offset(q, m, np.ones_like(q), 10, 20)
+
+    def test_fluorescence_near_threshold(self):
+        f = {(l["element"], l["line"]): l for l in
+             cu.fluorescence_lines("C26H57O23S1Ba0.5", 74.465, 37000)}
+        self.assertEqual(f[("Ba", "Kβ1")]["status"], "partly counted")    # 36.38 keV
+        self.assertEqual(f[("Ba", "Kα1")]["status"], "rejected")          # 32.19 keV
+        la = {(l["element"], l["line"]): l["status"] for l in
+              cu.fluorescence_lines("S1La0.333", 74.465, 37000)}
+        self.assertEqual(la[("La", "Kβ2")], "partly counted")               # 38.73 keV
+        note = cu.fluorescence_note("S1Cs1", 74.465, 37000)
+        self.assertIn("partly counted: Cs Kβ1 34.99", note)
+        self.assertNotIn("Kα", note)
+        self.assertIn("all rejected", cu.fluorescence_note("C1H2O1", 74.465, 37000))
+        self.assertEqual(cu.fluorescence_note("S1Cs1", 74.465, None), "")
+        # no K lines when the beam is below the K edge
+        self.assertFalse([l for l in cu.fluorescence_lines("Ba1", 30.0, 25000)
+                          if l["line"].startswith("K")])
+
     def test_preset_threshold_and_note(self):
         self.assertEqual(cu.DETECTOR_PRESETS["28-ID-1 Pilatus3 X CdTe 2M"]["threshold_eV"], 37000)
         self.assertIn("all elastic and Compton", cu.threshold_note(20.0, 74.465, 37000))

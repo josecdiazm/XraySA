@@ -143,7 +143,7 @@ def explicit_reduce(q, I_sample, composition: str, *, I_bg=None,
                     qmin: float = 0.5, qmax: float = 20.0,
                     rmin: float = 0.0, rmax: float = 30.0, rstep: float = 0.01,
                     poly_degree: int = 0, exposure_sample=None, exposure_bg=None,
-                    apply_polarization: bool = False) -> dict:
+                    apply_polarization: bool = False, flat_term: bool = False) -> dict:
     """
     Explicit-Compton reduction of one pattern (Q in Å⁻¹).
 
@@ -151,8 +151,9 @@ def explicit_reduce(q, I_sample, composition: str, *, I_bg=None,
          optional (opt-in, only if integration applied none): ÷ ½(1+cos²2θ)
       1. I_c = (I_s − bgscale·I_bg) / A(2θ) / [ε(E,2θ)/ε(E,0)]
          (bgscale None -> T; oblique factor only with a sensor)
-      2. α: least squares α·I_c ≈ ⟨f²⟩ + C over fit_lo ≤ Q ≤ fit_hi (default qmax)
-      3. S = (α·I_c − ⟨f²⟩ − C)/⟨f⟩² + 1,  F = Q(S − 1)
+      2. α: least squares α·I_c ≈ ⟨f²⟩ + C over fit_lo ≤ Q ≤ fit_hi (default qmax);
+         with flat_term (off by default), α·I_c ≈ ⟨f²⟩ + C + b, b a constant
+      3. S = (α·I_c − ⟨f²⟩ − C − b)/⟨f⟩² + 1,  F = Q(S − 1)   (b = 0 when off)
       4. optional: subtract a degree-1..3 polynomial in Q fitted to F over [qmin, qmax]
       5. G(r) from F on the regular grid (gr_from_fq)
 
@@ -198,9 +199,17 @@ def explicit_reduce(q, I_sample, composition: str, *, I_bg=None,
     den = float(np.sum(Ic[sel] ** 2))
     if sel.sum() < 2 or den <= 0:
         raise ComptonError(f"no usable data in the α window {fit_lo:g}–{fit_hi:g} Å⁻¹")
-    alpha = float(np.sum(Ic[sel] * model[sel]) / den)
+    flat_b = 0.0
+    if flat_term:
+        # α·I_c − b = model, linear in (α, b)
+        if sel.sum() < 3:
+            raise ComptonError(f"too few points for α and b in {fit_lo:g}–{fit_hi:g} Å⁻¹")
+        alpha, flat_b = (float(v) for v in np.linalg.lstsq(
+            np.column_stack([Ic[sel], -np.ones(sel.sum())]), model[sel], rcond=None)[0])
+    else:
+        alpha = float(np.sum(Ic[sel] * model[sel]) / den)
 
-    S = (alpha * Ic - model) / t["f_sq"] + 1.0
+    S = (alpha * Ic - model - flat_b) / t["f_sq"] + 1.0
     F = qg * (S - 1.0)
     poly = None
     if int(poly_degree) > 0:
@@ -222,6 +231,8 @@ def explicit_reduce(q, I_sample, composition: str, *, I_bg=None,
         "exposure_sample": exposure_sample, "exposure_bg": exposure_bg,
         "exposure_normalized": exposure_norm, "polarization_applied_here": bool(apply_polarization),
         "k_at_qmax": float(t["k"][-1]),
+        "flat_term": bool(flat_term), "flat_b": flat_b,
+        "flat_b_rel_qmax": flat_b / float(model[-1]),
     }
     return {"iq": (qg, alpha * Ic), "sq": (qg, S), "fq": (qg, F), "gr": (r, G),
             "model": (qg, model), "info": info}
@@ -265,7 +276,12 @@ def format_cfg(info: dict, *, inputfile: str, backgroundfile=None,
         "# Normalization and transform",
         f"alpha = {info['alpha']:.8g}",
         f"alpha_window = {info['fit_lo']:g} {info['fit_hi']:g}",
-        "alpha_definition = least squares alpha*Ic = <f2> + C over alpha_window",
+        ("alpha_definition = least squares alpha*Ic = <f2> + C + b over alpha_window"
+         if info.get("flat_term") else
+         "alpha_definition = least squares alpha*Ic = <f2> + C over alpha_window"),
+        *([f"flat_term_b = {info['flat_b']:.6g} (units of <f2>, constant in Q)",
+           f"flat_term_b_over_model_at_qmax = {info['flat_b_rel_qmax']:.6g}"]
+          if info.get("flat_term") else ["flat_term_b = off"]),
         f"qmin = {info['qmin']:g}", f"qmax = {info['qmax']:g}",
         f"qstep = {info['qstep']:.10g}",
         f"poly_degree = {info['poly_degree']}" + ("" if info["poly_degree"] else " (off)"),

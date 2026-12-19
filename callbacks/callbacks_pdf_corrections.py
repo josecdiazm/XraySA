@@ -46,10 +46,12 @@ def _terms(q, composition, energy, n, sensor, mm):
 
 
 def compton_overlay(fig, q_data, iq, *, dataformat, composition, energy, n, sensor, mm,
-                    fit_lo, qmax):
+                    fit_lo, qmax, flat_term=False):
     """
     Add α·(⟨f²⟩ + C) and α·C to the I(Q) figure, α fitted by least squares to
-    sample − background over fit_lo ≤ Q ≤ qmax (Å⁻¹). Returns a status note.
+    sample − background over fit_lo ≤ Q ≤ qmax (Å⁻¹). With flat_term, the fit
+    is α·(⟨f²⟩ + C + b), b a constant in ⟨f²⟩ units, and the note gives
+    b/(⟨f²⟩ + C) at qmax. Returns a status note.
     """
     q_A = _q_to_A(q_data, dataformat)
     t = _terms(q_A, composition, energy, n, sensor, mm)
@@ -61,15 +63,25 @@ def compton_overlay(fig, q_data, iq, *, dataformat, composition, energy, n, sens
     lo, hi = float(fit_lo), float(qmax)
     if not lo < hi:
         raise cu.ComptonError(f"α fit window needs Q from < qmax (got {lo:g}–{hi:g})")
-    alpha = cu.fit_scale(q_A, iq, model, lo, hi)
-    fig.add_scatter(x=q_data, y=alpha * model, name=f"α·(⟨f²⟩ + C), α = {alpha:.4g}",
-                    mode="lines", line=dict(color="#d62728", width=1.2, dash="dash"))
+    flat_txt = ""
+    if flat_term:
+        alpha, c = cu.fit_scale_offset(q_A, iq, model, lo, hi)
+        flat_b = c / alpha
+        ref = float(np.interp(hi, q_A, model))
+        flat_txt = f", flat b = {flat_b:.4g} ({flat_b / ref * 100:+.2f} % of ⟨f²⟩ + C at qmax)"
+        fig.add_scatter(x=q_data, y=alpha * model + c,
+                        name=f"α·(⟨f²⟩ + C + b), α = {alpha:.4g}, b = {flat_b:.4g}",
+                        mode="lines", line=dict(color="#d62728", width=1.2, dash="dash"))
+    else:
+        alpha = cu.fit_scale(q_A, iq, model, lo, hi)
+        fig.add_scatter(x=q_data, y=alpha * model, name=f"α·(⟨f²⟩ + C), α = {alpha:.4g}",
+                        mode="lines", line=dict(color="#d62728", width=1.2, dash="dash"))
     fig.add_scatter(x=q_data, y=alpha * t["C"], name="α·C (Compton)",
                     mode="lines", line=dict(color="#d62728", width=1, dash="dot"))
     x_lo = lo * 10.0 if dataformat == "Qnm" else lo
     x_hi = hi * 10.0 if dataformat == "Qnm" else hi
     fig.add_vrect(x0=x_lo, x1=x_hi, fillcolor="#d62728", opacity=0.06, line_width=0)
-    return f"α = {alpha:.4g} (fit over Q {lo:g}–{hi:g} Å⁻¹)"
+    return f"α = {alpha:.4g} (fit over Q {lo:g}–{hi:g} Å⁻¹){flat_txt}"
 
 
 def _k_figure(q, k, qmax, uirev):
@@ -238,9 +250,11 @@ if HAS_PDFGETX:
                    f"{float(np.atleast_1d(cu.oblique_factor([qmax], float(energy), sensor, mm))[0]):.4f}")
         readout = (f"Compton share at Qmax ({qmax:g} Å⁻¹): {(1 - k) * 100:.1f} % "
                    f"(k = {k:.3f}{eta_txt})")
-        thr = cu.threshold_note(qmax, float(energy), threshold_eV)
-        if thr:
-            readout = html.Div([html.Div(readout),
-                                html.Div(thr, style={"fontWeight": 400, "fontSize": "0.85rem"})])
+        notes = [cu.threshold_note(qmax, float(energy), threshold_eV),
+                 cu.fluorescence_note(composition, float(energy), threshold_eV)]
+        notes = [x for x in notes if x]
+        if notes:
+            readout = html.Div([html.Div(readout)] + [
+                html.Div(x, style={"fontWeight": 400, "fontSize": "0.85rem"}) for x in notes])
         uirev = (sample or {}).get("name", "k")
         return _k_figure(q, t["k"], qmax, uirev), readout, diag
