@@ -10,8 +10,13 @@ import dash_bootstrap_components as dbc
 
 from tabs._shared import folder_picker
 from utils.pdf_utils import DATAFORMATS, DEFAULTS, HAS_PDFGETX, PDFGETX_VERSION
+from utils.compton_utils import (
+    DEFAULT_ENERGY_KEV, DETECTOR_PRESETS, HAS_XRAYLIB, SENSORS, XRAYLIB_NOTE,
+)
+from utils.explicit_pdf_utils import DEFAULT_DENSITY, DEFAULT_THICKNESS_MM
 from utils.grcompare_utils import (
-    MARKERS as GRC_MARKERS, NORM_WINDOW as GRC_NORM_WINDOW, R_RANGE as GRC_R_RANGE,
+    BOND_AREA_WINDOW as GRC_AREA_WINDOW, BOND_FIT_WINDOW as GRC_FIT_WINDOW, MARKERS as GRC_MARKERS, NORM_WINDOW as GRC_NORM_WINDOW,
+    R_RANGE as GRC_R_RANGE,
 )
 
 _SECTION_STYLE = {
@@ -87,6 +92,113 @@ def _num(id_, value, width="70px"):
                      style={"width": width})
 
 
+CX_FIT_FROM = 12.0      # default start of the high-Q window for the alpha fit (Å⁻¹)
+
+
+def _corrections_section():
+    """
+    Mode selector, Compton diagnostics and the explicit-Compton settings. In
+    "PDFgetX3 ad hoc" mode (the default) nothing here changes the reduction or
+    the saved files. Every component is always in the layout so the callbacks
+    stay wired; without xraylib the card shows only a one-line note.
+    """
+    small = {"fontSize": "0.85rem", "marginRight": "6px"}
+    row = {"display": "flex", "alignItems": "center", "marginBottom": "6px"}
+    hidden = {} if HAS_XRAYLIB else {"display": "none"}
+    return _section(
+        "🧲 Corrections",
+        html.Div(XRAYLIB_NOTE, style={**_HINT_STYLE, "color": "#b02a37"})
+        if not HAS_XRAYLIB else None,
+        html.Div([
+            html.Div([html.Span("Mode", style=small),
+                      dcc.RadioItems(id="pdf-cx-mode", value="pdfgetx3", inline=True,
+                                     options=[{"label": " PDFgetX3 ad hoc", "value": "pdfgetx3"},
+                                              {"label": " Explicit Compton", "value": "explicit"}],
+                                     inputStyle={"marginRight": "4px"},
+                                     labelStyle={"marginRight": "14px", "fontSize": "0.9rem"})],
+                     style=row),
+            html.Div("PDFgetX3 ad hoc: the diagnostics below are read-only; the reduction and "
+                     "saved files are PDFgetX3's. Explicit Compton: I(Q) is normalized with "
+                     "xraylib ⟨f²⟩ + C, then the same rpoly correction; Save writes <name>_cx.*.",
+                     style={**_HINT_STYLE, "marginTop": 0, "marginBottom": "8px"}),
+            html.Div([
+                html.Div([html.Span("Sample density (g/cm³)", style=small),
+                          _num("pdf-cx-density", DEFAULT_DENSITY, "70px"),
+                          html.Span("thickness (mm)", style={**small, "marginLeft": "8px"}),
+                          _num("pdf-cx-thickness", DEFAULT_THICKNESS_MM, "70px")], style=row),
+                html.Div(id="pdf-cx-trans", style={"fontSize": "0.85rem", "marginBottom": "4px"}),
+                html.Div("Per sample: set ρ and t for the loaded file; they reset to the defaults on "
+                         "each new load (the values used go into the cfg). "
+                         "Transmission was not measured, so T and A(2θ) come from the "
+                         "composition and this ρ·t.",
+                         style={**_HINT_STYLE, "marginTop": 0, "marginBottom": "6px"}),
+                dcc.Checklist(id="pdf-cx-bg-t",
+                              options=[{"label": " Use bgscale = T (otherwise the bgscale "
+                                                 "parameter)", "value": "on"}],
+                              value=["on"], inputStyle={"marginRight": "4px"},
+                              style={"fontSize": "0.85rem"}),
+                dcc.Checklist(id="pdf-cx-pol",
+                              options=[{"label": " Apply polarization ½(1 + cos²2θ) here",
+                                        "value": "on", "disabled": True}],
+                              value=[], inputStyle={"marginRight": "4px"},
+                              style={"fontSize": "0.85rem"}),
+                html.Div(id="pdf-cx-pol-note", style={**_HINT_STYLE, "marginTop": 0,
+                                                      "marginBottom": "6px"}),
+            ], id="pdf-cx-explicit-box", style={"display": "none"}),
+            html.Div([html.Span("Detector preset", style=small),
+                      dcc.Dropdown(id="pdf-cx-preset", value=None, placeholder="none",
+                                   options=[{"label": k, "value": k} for k in DETECTOR_PRESETS],
+                                   style={"width": "260px", "fontSize": "0.85rem"})], style=row),
+            html.Div([html.Span("Energy (keV)", style=small),
+                      _num("pdf-cx-energy", DEFAULT_ENERGY_KEV, "90px"),
+                      html.Span("Breit–Dirac n", style={**small, "marginLeft": "12px"}),
+                      dcc.Dropdown(id="pdf-cx-n", value=2, clearable=False,
+                                   options=[{"label": "2", "value": 2},
+                                            {"label": "3", "value": 3}],
+                                   style={"width": "70px", "fontSize": "0.85rem"})], style=row),
+            html.Div(id="pdf-cx-energy-note", style={**_HINT_STYLE, "marginTop": 0,
+                                                     "marginBottom": "6px"}),
+            html.Div([html.Span("Detector η: sensor", style=small),
+                      dcc.Dropdown(id="pdf-cx-sensor", value=None, placeholder="off",
+                                   options=[{"label": m, "value": m} for m in SENSORS],
+                                   style={"width": "90px", "fontSize": "0.85rem"}),
+                      html.Span("thickness (mm)", style={**small, "marginLeft": "8px"}),
+                      _num("pdf-cx-sensor-mm", None, "70px"),
+                      html.Span("threshold (eV)", style={**small, "marginLeft": "8px"}),
+                      _num("pdf-cx-threshold", None, "80px")], style=row),
+            html.Div("η = ε(E′)/ε(E), the sensor's efficiency at the Compton-shifted energy "
+                     "relative to the elastic one. Off (η = 1) when blank.",
+                     style={**_HINT_STYLE, "marginTop": 0, "marginBottom": "8px"}),
+            html.Div("Passes folder (finds the _avg.chi source passes, optional)",
+                     style={"fontSize": "0.85rem"}),
+            folder_picker("pdf-cx-passes-folder", "/path/to/Analysis"),
+            html.Div("Beamline metadata folder (.yaml exposure, optional)",
+                     style={"fontSize": "0.85rem", "marginTop": "6px"}),
+            folder_picker("pdf-cx-meta-folder", "/path/to/Data"),
+            html.Div(id="pdf-cx-readout", style={"fontSize": "0.9rem", "fontWeight": 500,
+                                                 "margin": "10px 0 4px"}),
+            dcc.Graph(id="pdf-cx-k-graph", style={"height": "220px"},
+                      config={"displayModeBar": False}),
+            dcc.Checklist(id="pdf-cx-overlay",
+                          options=[{"label": " Overlay α·(⟨f²⟩ + C) on sample − background "
+                                             "in I(Q)", "value": "on"}],
+                          value=[], inputStyle={"marginRight": "4px"},
+                          style={"fontSize": "0.9rem", "marginTop": "6px"}),
+            html.Div([html.Span("α fit over Q from", style=small),
+                      _num("pdf-cx-fit-lo", CX_FIT_FROM, "70px"),
+                      html.Span("Å⁻¹ to qmax", style={"fontSize": "0.85rem",
+                                                      "marginLeft": "6px"})], style=row),
+            dcc.Checklist(id="pdf-cx-flat",
+                          options=[{"label": " Flat term b in the α fit "
+                                             "(α·I ≈ ⟨f²⟩ + C + b)", "value": "on"}],
+                          value=[], inputStyle={"marginRight": "4px"},
+                          style={"fontSize": "0.85rem"}),
+            html.Div(id="pdf-cx-diag", style={"fontSize": "0.8rem", "whiteSpace": "pre-wrap",
+                                              "marginTop": "8px", "color": "#343a40"}),
+        ], style=hidden),
+    )
+
+
 def _gr_compare_panel():
     small = {"fontSize": "0.85rem", "marginRight": "6px"}
     row = {"display": "flex", "alignItems": "center", "marginBottom": "6px"}
@@ -127,6 +239,38 @@ def _gr_compare_panel():
                               _num("grc-rmin", GRC_R_RANGE[0]),
                               html.Span("–", style={"margin": "0 4px"}),
                               _num("grc-rmax", GRC_R_RANGE[1])], style=row),
+                    dcc.Checklist(id="grc-weighting",
+                                  options=[{"label": " Per-sulfonate electron weighting (_cx "
+                                                     "files): F(Q)·N⟨f⟩²/N⟨f⟩²_ref",
+                                            "value": "on"}],
+                                  value=[], inputStyle={"marginRight": "4px"},
+                                  style={"fontSize": "0.9rem", "marginBottom": "4px"}),
+                    html.Div([html.Span("Reference", style=small),
+                              dcc.Dropdown(id="grc-weight-ref", placeholder="a selected _cx file",
+                                           style={"flex": "1", "fontSize": "0.85rem"})],
+                             style=row),
+                    dcc.Checklist(id="grc-area-std",
+                                  options=[{"label": " Internal standard: scale each weighted "
+                                                     "G to the reference's bond-peak area",
+                                            "value": "on"}],
+                                  value=[], inputStyle={"marginRight": "4px"},
+                                  style={"fontSize": "0.9rem", "marginBottom": "4px"}),
+                    dcc.RadioItems(id="grc-area-metric", value="fit",
+                                   options=[{"label": " Fitted (Gaussian + linear background)",
+                                             "value": "fit"},
+                                            {"label": " Raw area (includes −4πρ0 r)",
+                                             "value": "raw"}],
+                                   inputStyle={"marginRight": "4px"},
+                                   labelStyle={"display": "block", "fontSize": "0.85rem"},
+                                   style={"marginLeft": "18px", "marginBottom": "4px"}),
+                    html.Div([html.Span("Fit window (Å)", style=small),
+                              _num("grc-fit-lo", GRC_FIT_WINDOW[0]),
+                              html.Span("–", style={"margin": "0 4px"}),
+                              _num("grc-fit-hi", GRC_FIT_WINDOW[1])], style=row),
+                    html.Div([html.Span("Raw-area window (Å)", style=small),
+                              _num("grc-area-lo", GRC_AREA_WINDOW[0]),
+                              html.Span("–", style={"margin": "0 4px"}),
+                              _num("grc-area-hi", GRC_AREA_WINDOW[1])], style=row),
                     dcc.Checklist(id="grc-markers",
                                   options=[{"label": f" Markers at {marker_txt} Å", "value": "on"}],
                                   value=["on"], inputStyle={"marginRight": "4px"},
@@ -255,11 +399,14 @@ def layout():
                         _section(
                             "🎚️ Parameters",
                             *[_slider_row(*p) for p in SLIDER_PARAMS],
+                            html.Div(id="pdf-rpoly-porder", style={**_HINT_STYLE, "marginTop": 0}),
                             html.Div([_field(k) for k in FIELD_PARAMS],
                                      style={"marginTop": "8px"}),
                             html.Div("Q in Å⁻¹, r in Å. bgscale is used only with a "
                                      "background. qmax ≤ qmaxinst.", style=_HINT_STYLE),
                         ),
+
+                        _corrections_section(),
 
                         _section(
                             "💾 Save",
@@ -272,8 +419,10 @@ def layout():
                             ], style={"marginTop": "8px"}),
                             html.Div("Writes <name>.iq/.sq/.fq/.gr (pdfgetx3 format) and "
                                      "<name>.cfg with every setting (pdfgetx3 -c <name>.cfg "
-                                     "redoes it next to the .chi files). Existing files "
-                                     "are overwritten.", style=_HINT_STYLE),
+                                     "redoes it next to the .chi files). In Explicit "
+                                     "Compton mode it writes <name>_cx.iq/.sq/.fq/.gr and "
+                                     "<name>_cx.cfg instead. Existing files are overwritten.",
+                                     style=_HINT_STYLE),
                             dbc.Button("Save", id="pdf-save-btn", color="primary",
                                        size="sm", className="mt-2"),
                             html.Div(id="pdf-save-status",

@@ -20,8 +20,63 @@ from tabs.tab_pdf import FIELD_PARAMS, SLIDER_PARAMS
 from utils.pdf_utils import (
     DATAFORMATS, HAS_PDFGETX, PDFReductionError, inspect_chi, reduce_pdf,
 )
+from utils.compton_utils import HAS_XRAYLIB, ComptonError
 
 _PARAM_KEYS = [p[0] for p in SLIDER_PARAMS] + FIELD_PARAMS
+# Corrections-card settings that only the Explicit Compton mode reads.
+_CX_EXPLICIT_IDS = ["pdf-cx-mode", "pdf-cx-density", "pdf-cx-thickness", "pdf-cx-bg-t",
+                    "pdf-cx-pol", "pdf-cx-threshold", "pdf-cx-meta-folder"]
+
+
+def _cx_settings(explicit, fit_lo, energy, n, sensor, mm, flat) -> dict:
+    mode, density, thickness, bg_t, pol, threshold, meta = explicit
+    return {"mode": mode, "density": density, "thickness": thickness, "bg_t": bg_t,
+            "pol": pol, "threshold": threshold, "meta_folder": meta, "fit_lo": fit_lo,
+            "energy": energy, "n": n, "sensor": sensor, "mm": mm, "flat": flat}
+
+
+def _explicit_view(sample, background, composition, dataformat, params, cx):
+    """The four plots and status line for the Explicit Compton mode."""
+    from callbacks.callbacks_pdf_corrections import run_explicit
+    try:
+        res = run_explicit(sample, background, composition, dataformat, params, cx)
+    except (ComptonError, TypeError, ValueError, OSError) as exc:
+        err = error_figure(str(exc))
+        return err, err, err, err, f"✘ explicit Compton: {exc}"
+    info = res["info"]
+    uirev = sample["name"]
+    qi, iq = res["iq"]
+    qm, model = res["model"]
+    fig_iq = _figure("Q (Å⁻¹)", "α·I_c (e.u. per atom)", uirev)
+    fig_iq.add_scatter(x=qi, y=iq, name="α·I_c (sample, corrected)", mode="lines",
+                       line=dict(color=_COLORS["sub"], width=1))
+    fig_iq.add_scatter(x=qm, y=model + info["flat_b"], name="⟨f²⟩ + C" +
+                       (" + b" if info["flat_term"] else ""), mode="lines",
+                       line=dict(color="#d62728", width=1.2, dash="dash"))
+    fig_iq.add_vrect(x0=info["fit_lo"], x1=info["fit_hi"], fillcolor="#d62728", opacity=0.06,
+                     line_width=0)
+    _vline(fig_iq, info["qmin"], "qmin")
+    _vline(fig_iq, info["qmax"], "qmax")
+    figs = [fig_iq]
+    for key, ylabel, base in (("sq", "S(Q)", 1), ("fq", "F(Q) (Å⁻¹)", 0), ("gr", "G(r) (Å⁻²)", 0)):
+        fig = _figure("r (Å)" if key == "gr" else "Q (Å⁻¹)", ylabel, uirev)
+        x, y = res[key]
+        fig.add_scatter(x=x, y=y, mode="lines", name=ylabel, showlegend=False,
+                        line=dict(color=_COLORS["curve"], width=1.2))
+        fig.add_hline(y=base, line=dict(color="#aaa", width=1, dash="dot"))
+        figs.append(fig)
+    bg_txt = (f", background {background['name']} × {info['bgscale']:.4g}"
+              + (" (= T)" if info["bgscale_is_T"] else "") if background else ", no background")
+    rp = (f"rpoly {info['rpoly']:g} (porder {info['porder']:.3f})" if info["rpoly"]
+          else "rpoly off")
+    status = (f"✔ Explicit Compton — {sample['name']}{bg_txt}: composition {info['composition']}, "
+              f"ρ {info['density']:g} g/cm³, t {info['thickness_mm']:g} mm → μt {info['mu_t']:.4g}, "
+              f"T {info['T']:.4f}; α = {info['alpha']:.5g} (Q {info['fit_lo']:g}–{info['fit_hi']:g}); "
+              f"Q {info['qmin']:g}–{info['qmax']:g} (inst {info['qmaxinst']:g}), {rp}"
+              + ("; exposure-normalized" if info["exposure_normalized"] else "")
+              + ("; polarization applied here" if info["polarization_applied_here"] else "")
+              + (f"; flat b = {info['flat_b']:.4g}" if info["flat_term"] else ""))
+    return (*figs, status)
 _COLORS = {"raw": "#1f77b4", "bg": "#ff7f0e", "sub": "#2ca02c", "curve": "#1f77b4"}
 
 
@@ -173,13 +228,28 @@ if HAS_PDFGETX:
         Input("pdf-bg-store", "data"),
         Input("pdf-composition", "value"),
         Input("pdf-dataformat", "value"),
+        # Corrections card: only the optional α·(⟨f²⟩ + C) overlay uses these.
+        Input("pdf-cx-overlay", "value"),
+        Input("pdf-cx-fit-lo", "value"),
+        Input("pdf-cx-energy", "value"),
+        Input("pdf-cx-n", "value"),
+        Input("pdf-cx-sensor", "value"),
+        Input("pdf-cx-sensor-mm", "value"),
+        Input("pdf-cx-flat", "value"),
+        # Explicit Compton mode only (PDFgetX3 mode ignores them):
+        *[Input(i, "value") for i in _CX_EXPLICIT_IDS],
         *[Input(f"pdf-{k}", "value") for k in _PARAM_KEYS],
     )
-    def update_reduction(sample, background, composition, dataformat, *values):
+    def update_reduction(sample, background, composition, dataformat, cx_overlay, cx_fit_lo,
+                         cx_energy, cx_n, cx_sensor, cx_mm, cx_flat, *rest):
         if not sample:
             blank = _blank("Load a sample .chi")
             return blank, blank, blank, blank, ""
+        explicit, values = rest[:len(_CX_EXPLICIT_IDS)], rest[len(_CX_EXPLICIT_IDS):]
         params = _params(values, composition, dataformat)
+        cx = _cx_settings(explicit, cx_fit_lo, cx_energy, cx_n, cx_sensor, cx_mm, cx_flat)
+        if cx["mode"] == "explicit" and HAS_XRAYLIB:
+            return _explicit_view(sample, background, composition, dataformat, params, cx)
         try:
             res = _reduce(sample, background, params)
         except PDFReductionError as exc:
@@ -201,6 +271,17 @@ if HAS_PDFGETX:
                                mode="lines", line=dict(color=_COLORS["bg"], width=1.2))
             fig_iq.add_scatter(x=res["iq"][0], y=res["iq"][1], name="sample − background",
                                mode="lines", line=dict(color=_COLORS["sub"], width=1))
+        cx_note = ""
+        if HAS_XRAYLIB and cx_overlay and "on" in cx_overlay:
+            from callbacks.callbacks_pdf_corrections import compton_overlay
+            try:
+                cx_note = "; overlay " + compton_overlay(
+                    fig_iq, res["iq"][0], res["iq"][1], dataformat=dataformat,
+                    composition=composition, energy=cx_energy, n=cx_n, sensor=cx_sensor,
+                    mm=cx_mm, fit_lo=cx_fit_lo, qmax=params["qmax"],
+                    flat_term=bool(cx_flat and "on" in cx_flat))
+            except (ComptonError, TypeError, ValueError) as exc:
+                cx_note = f"; ✘ overlay: {exc}"
         _vline(fig_iq, to_x(float(params["qmin"])), "qmin")
         _vline(fig_iq, to_x(float(params["qmax"])), "qmax")
         _vline(fig_iq, to_x(float(params["qmaxinst"])), "qmaxinst", dash="dot")
@@ -226,7 +307,7 @@ if HAS_PDFGETX:
                   if background else ", no background")
         status = (f"✔ {sample['name']}{bg_txt}: composition {composition}, "
                   f"Q {params['qmin']}–{params['qmax']} (inst {params['qmaxinst']}), "
-                  f"rpoly {params['rpoly']}, {len(res['gr'][0])} r points")
+                  f"rpoly {params['rpoly']}, {len(res['gr'][0])} r points{cx_note}")
         return fig_iq, fig_sq, fig_fq, fig_gr, status
 
     # ─────────────────────────────────────────────────────────────────────
@@ -243,16 +324,27 @@ if HAS_PDFGETX:
         State("pdf-output-folder", "value"),
         State("pdf-output-stem", "value"),
         *[State(f"pdf-{k}", "value") for k in _PARAM_KEYS],
+        # Corrections card (read only in Explicit Compton mode)
+        *[State(i, "value") for i in ["pdf-cx-fit-lo", "pdf-cx-energy", "pdf-cx-n",
+                                       "pdf-cx-sensor", "pdf-cx-sensor-mm", "pdf-cx-flat"]],
+        *[State(i, "value") for i in _CX_EXPLICIT_IDS],
         prevent_initial_call=True,
     )
     def save_reduction(n_clicks, sample, background, composition, dataformat,
-                       output_folder, stem, *values):
+                       output_folder, stem, *rest):
         if not n_clicks:
             raise PreventUpdate
         if not sample:
             return "✘ Load a sample .chi first."
         if not output_folder:
             return "✘ Choose an output folder."
+        n_p = len(_PARAM_KEYS)
+        values, card, explicit = rest[:n_p], rest[n_p:n_p + 6], rest[n_p + 6:]
+        cx = _cx_settings(explicit, *card)
+        if cx["mode"] == "explicit" and HAS_XRAYLIB:
+            return _save_explicit(sample, background, composition, dataformat,
+                                  _params(values, composition, dataformat), cx,
+                                  output_folder, stem)
         try:
             res = _reduce(sample, background, _params(values, composition, dataformat),
                           output_dir=output_folder, stem=stem)
@@ -260,3 +352,20 @@ if HAS_PDFGETX:
             return f"✘ {exc}"
         names = ", ".join(os.path.basename(p) for p in res["written"])
         return f"✔ Wrote {names}\n   to {output_folder}"
+
+
+def _save_explicit(sample, background, composition, dataformat, params, cx, folder, stem):
+    """Write <stem>_cx.iq/.sq/.fq/.gr and <stem>_cx.cfg; the same run as the plots."""
+    from callbacks.callbacks_pdf_corrections import run_explicit
+    from utils import explicit_pdf_utils as ep
+    try:
+        res = run_explicit(sample, background, composition, dataformat, params, cx)
+        cfg = ep.format_cfg(res["info"], inputfile=sample["name"],
+                            backgroundfile=background["name"] if background else None,
+                            integration=res["integration"])
+        stem = (stem or "").strip() or os.path.splitext(sample["name"])[0]
+        written = ep.write_outputs(res, cfg, folder, os.path.basename(stem))
+    except (ComptonError, TypeError, ValueError, OSError) as exc:
+        return f"✘ explicit Compton: {exc}"
+    names = ", ".join(os.path.basename(p) for p in written)
+    return f"✔ Wrote {names}\n   to {folder}"

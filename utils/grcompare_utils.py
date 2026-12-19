@@ -17,6 +17,11 @@ import numpy as np
 import plotly.graph_objects as go
 
 NORM_WINDOW = (1.30, 1.60)
+BOND_WINDOW = (1.35, 1.60)   # bond-peak height = max G(r) here (validation readouts)
+BOND_AREA_WINDOW = (1.30, 1.70)   # internal standard, raw metric: trapezoid area of the weighted G
+BOND_FIT_WINDOW = (1.20, 1.80)    # internal standard, fitted metric: Gaussian + linear background
+AREA_METRICS = ("fit", "raw")     # "fit" is the default
+FIT_RESIDUAL_WARN = 0.10          # flag fits whose rms residual exceeds 10 % of the peak
 R_RANGE = (0.0, 8.0)
 MARKERS = (2.0, 2.5, 2.8, 3.1, 3.7, 3.85, 4.8)
 
@@ -68,11 +73,100 @@ def read_gr(path: str) -> tuple[np.ndarray, np.ndarray]:
     return d[:, 0], d[:, 1]
 
 
+# ── Per-sulfonate electron weighting (explicit-Compton _cx files) ────────────
+CX_SUFFIX = "_cx"
+
+
+def is_cx(name: str) -> bool:
+    return os.path.splitext(os.path.basename(name))[0].endswith(CX_SUFFIX)
+
+
+def read_cfg(path: str) -> dict:
+    """'key = value' settings of a _cx .cfg (or the header block of a _cx output)."""
+    out = {}
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            if line.startswith("#### start data"):
+                break
+            s = line.strip()
+            if s and not s.startswith(("#", "[")) and "=" in s:
+                k, v = s.split("=", 1)
+                out[k.strip()] = v.strip()
+    return out
+
+
+def read_fq(path: str) -> tuple[np.ndarray, np.ndarray]:
+    """(Q, F) of a .fq, with Q snapped back onto its whole-step grid k·dq."""
+    q, f = read_gr(path)                 # same file layout
+    dq = (q[-1] - q[0]) / (len(q) - 1)
+    k0 = int(round(q[0] / dq))
+    return (k0 + np.arange(len(q))) * dq, f
+
+
+def weighted_cx_gr(folder: str, name: str, ref_composition: str):
+    """
+    G(r) of a _cx file re-transformed from F(Q) * w(Q)/w_ref(Q), with
+    w = N<f>^2(Q) of the file's own composition (from its _cx.cfg) and w_ref of
+    the reference. Bond peaks of different ions then coincide if their
+    reductions are right. Returns (r, G, composition).
+    """
+    from utils import compton_utils as cu
+    from utils.explicit_pdf_utils import gr_from_fq
+    stem = os.path.splitext(name)[0]
+    cfg_path = os.path.join(folder, stem + ".cfg")
+    fq_path = os.path.join(folder, stem + ".fq")
+    for p in (cfg_path, fq_path):
+        if not os.path.isfile(p):
+            raise GrCompareError(f"weighting needs {os.path.basename(p)} next to the .gr")
+    cfg = read_cfg(cfg_path)
+    comp = cfg.get("composition")
+    if not comp:
+        raise GrCompareError(f"{os.path.basename(cfg_path)} has no composition")
+    try:
+        rmin, rmax, rstep = (float(cfg[k]) for k in ("rmin", "rmax", "rstep"))
+    except (KeyError, ValueError):
+        raise GrCompareError(f"{os.path.basename(cfg_path)} has no r grid") from None
+    q, F = read_fq(fq_path)
+    try:
+        w = cu.formula_f_squared(q, comp) / cu.formula_f_squared(q, ref_composition)
+        r, G = gr_from_fq(q, F * w, rmin, rmax, rstep)
+    except cu.ComptonError as exc:
+        raise GrCompareError(str(exc)) from None
+    return r, G, comp
+
+
+def cx_qmax(folder: str, name: str) -> float | None:
+    path = os.path.join(folder, os.path.splitext(name)[0] + ".cfg")
+    try:
+        return float(read_cfg(path).get("qmax")) if os.path.isfile(path) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def family(name: str) -> str:
+    """Membrane family for the internal-standard check: 'N117', 'SPMA-GDMA' or the formulation."""
+    form = classify(name)["formulation"] or ""
+    if form == "N117":
+        return "N117"
+    if form.startswith("SPMA_GDMA"):
+        return "SPMA-GDMA"
+    return form or "unknown"
+
+
+def cx_composition(folder: str, name: str) -> str | None:
+    path = os.path.join(folder, os.path.splitext(name)[0] + ".cfg")
+    return read_cfg(path).get("composition") if os.path.isfile(path) else None
+
+
 # ── Names → ion, formulation, state ─────────────────────────────────────────
 
 def label(name: str) -> str:
     stem = os.path.splitext(os.path.basename(name))[0]
-    return stem[:-4] if stem.endswith("_avg") else stem
+    cx = stem.endswith(CX_SUFFIX)
+    if cx:
+        stem = stem[:-len(CX_SUFFIX)]
+    stem = stem[:-4] if stem.endswith("_avg") else stem
+    return stem + (" (cx)" if cx else "")
 
 
 def classify(name: str) -> dict:
@@ -82,7 +176,7 @@ def classify(name: str) -> dict:
     underscore-separated token that is exactly an ion symbol (so 'H' isn't
     matched inside 'hydrated').
     """
-    tokens = label(name).split("_")
+    tokens = label(name).removesuffix(" (cx)").split("_")
     ion_i = next((i for i, t in enumerate(tokens) if t in ION_COLORS), None)
     ion = tokens[ion_i] if ion_i is not None else None
     low = [t.lower() for t in tokens]
@@ -133,11 +227,71 @@ def _window_max(r, g, window):
     return float(np.max(g[sel]))
 
 
-def prepare_curves(folder, names, *, normalize=True, window=NORM_WINDOW, offset=0.0):
+def fit_gauss_linear(r, g, window=BOND_FIT_WINDOW) -> dict:
+    """
+    Least-squares G ≈ A/(σ√(2π))·exp(−(r−c)²/2σ²) + a + b·r over the window.
+    Returns {"area": A, "centre": c, "fwhm": 2.3548σ, "slope": b, "intercept": a,
+    "residual": rms(fit − G)/max(G)}. The linear term absorbs the local
+    background under the bond peak (the −4πρ0 r line, tails of neighbouring
+    peaks), which the raw window area includes.
+    """
+    from scipy.optimize import curve_fit
+    lo, hi = float(window[0]), float(window[1])
+    if not lo < hi:
+        raise GrCompareError(f"fit window needs lo < hi (got {lo:g}–{hi:g} Å)")
+    sel = (r >= lo) & (r <= hi)
+    x, y = np.asarray(r, dtype=float)[sel], np.asarray(g, dtype=float)[sel]
+    if len(x) < 8:
+        raise GrCompareError(f"too few r points in the fit window {lo:g}–{hi:g} Å")
+    b0 = (y[-1] - y[0]) / (x[-1] - x[0])
+    a0 = y[0] - b0 * x[0]
+    above = y - (a0 + b0 * x)
+    c0 = float(x[np.argmax(above)])
+    area0 = max(float(np.trapezoid(np.clip(above, 0, None), x)), 1e-6)
+
+    def model(xx, A, c, sig, a, b):
+        return A / (sig * np.sqrt(2 * np.pi)) * np.exp(-0.5 * ((xx - c) / sig) ** 2) + a + b * xx
+
+    try:
+        p, _cov = curve_fit(model, x, y, p0=[area0, c0, 0.08, a0, b0],
+                            bounds=([0, lo, 0.005, -np.inf, -np.inf],
+                                    [np.inf, hi, (hi - lo), np.inf, np.inf]), maxfev=20000)
+    except (RuntimeError, ValueError) as exc:
+        raise GrCompareError(f"Gaussian + linear fit failed in {lo:g}–{hi:g} Å ({exc})") from None
+    A, c, sig, a, b = (float(v) for v in p)
+    peak = float(np.max(np.abs(y))) or 1.0
+    resid = float(np.sqrt(np.mean((model(x, *p) - y) ** 2))) / peak
+    return {"area": A, "centre": c, "fwhm": 2 * np.sqrt(2 * np.log(2)) * sig,
+            "slope": b, "intercept": a, "residual": resid}
+
+
+def _window_area(r, g, window):
+    sel = (r >= window[0]) & (r <= window[1])
+    if sel.sum() < 2:
+        raise GrCompareError(f"no r points in {window[0]:g}–{window[1]:g} Å")
+    return float(np.trapezoid(g[sel], r[sel]))
+
+
+def prepare_curves(folder, names, *, normalize=True, window=NORM_WINDOW, offset=0.0,
+                   weight_ref=None, area_standard=False, area_window=BOND_AREA_WINDOW,
+                   area_metric="fit", fit_window=BOND_FIT_WINDOW):
     """
     [{"name", "label", "r", "y", "scale"}] in the given order, plus a list of
     warnings for files that were skipped. y = G/scale + i·offset, where scale
     is the maximum in the window (1 when not normalizing).
+
+    weight_ref: a _cx file name. Every _cx file's G(r) is then recomputed from
+    F(Q)·N<f>²/N<f>²_ref (per-sulfonate electron weighting); non-_cx files are
+    skipped with a warning.
+
+    area_standard (needs weight_ref): internal standard. Each weighted G is
+    multiplied by s = A_ref/A so every bond-peak area equals the reference's.
+    area_metric "fit" (default): A = area of a Gaussian fitted with a linear
+    background over fit_window (fit_gauss_linear); "raw": A = trapezoid area
+    in area_window, which includes the −4πρ0 r baseline. It replaces
+    max-normalization (normalize is ignored); scale = 1/s, and each curve also
+    gets "s", "area", "ref_area", "metric", "qmax" (from its _cx.cfg), a legend
+    "×s" and, for "fit", "fit" (centre, FWHM, residual, ...).
     """
     try:
         lo, hi = float(window[0]), float(window[1])
@@ -147,26 +301,76 @@ def prepare_curves(folder, names, *, normalize=True, window=NORM_WINDOW, offset=
     if normalize and not lo < hi:
         raise GrCompareError(f"normalization window needs lo < hi (got {lo:g}–{hi:g} Å)")
     curves, warnings = [], []
+    ref_comp = None
+    if weight_ref:
+        ref_comp = cx_composition(folder, weight_ref)
+        if not ref_comp:
+            raise GrCompareError(f"weighting reference {weight_ref} has no _cx .cfg composition")
+    ref_area = None
+    if area_standard:
+        if not weight_ref:
+            raise GrCompareError("the internal standard needs per-sulfonate weighting and a "
+                                 "reference")
+        if area_metric not in AREA_METRICS:
+            raise GrCompareError(f"unknown internal-standard metric {area_metric!r}")
+        win = fit_window if area_metric == "fit" else area_window
+        try:
+            a_lo, a_hi = float(win[0]), float(win[1])
+        except (TypeError, ValueError):
+            raise GrCompareError("internal-standard window must be two numbers")
+        if not a_lo < a_hi:
+            raise GrCompareError(f"internal-standard window needs lo < hi (got {a_lo:g}–{a_hi:g} Å)")
+
+        def metric(r_, g_):
+            if area_metric == "fit":
+                f = fit_gauss_linear(r_, g_, (a_lo, a_hi))
+                return f["area"], f
+            return _window_area(r_, g_, (a_lo, a_hi)), None
+
+        r_ref, g_ref, _c = weighted_cx_gr(folder, weight_ref, ref_comp)
+        ref_area, _f = metric(r_ref, g_ref)
+        if ref_area <= 0:
+            raise GrCompareError(f"reference area in {a_lo:g}–{a_hi:g} Å is {ref_area:.3g} (≤ 0)")
+        normalize = False
     for name in names:
         try:
-            r, g = read_gr(os.path.join(folder, name))
+            if ref_comp is not None:
+                if not is_cx(name):
+                    raise GrCompareError("not an explicit-Compton (_cx) file; weighting skipped it")
+                r, g, _comp = weighted_cx_gr(folder, name, ref_comp)
+            else:
+                r, g = read_gr(os.path.join(folder, name))
             scale = _window_max(r, g, (lo, hi)) if normalize else 1.0
             if normalize and scale <= 0:
                 raise GrCompareError(f"maximum in {lo:g}–{hi:g} Å is {scale:.3g} (≤ 0); can't normalize")
+            extra = {}
+            if area_standard:
+                area, fit = metric(r, g)
+                if area <= 0:
+                    raise GrCompareError(f"area in {a_lo:g}–{a_hi:g} Å is {area:.3g} (≤ 0); "
+                                         "can't scale to the reference")
+                s = ref_area / area
+                scale = 1.0 / s
+                extra = {"s": s, "area": area, "ref_area": ref_area, "metric": area_metric,
+                         "window": (a_lo, a_hi), "fit": fit,
+                         "qmax": cx_qmax(folder, name), "legend": f"{label(name)} ×{s:.3f}"}
         except (GrCompareError, OSError) as exc:
             warnings.append(f"{name}: {exc}")
             continue
         i = len(curves)
         curves.append({"name": name, "label": label(name), "r": r, "G": g, "scale": scale,
-                       "y": g / scale + i * offset, "offset": i * offset})
+                       "y": g / scale + i * offset, "offset": i * offset, **extra})
     return curves, warnings
 
 
 def build_figure(curves, *, normalize=True, window=NORM_WINDOW, r_range=R_RANGE,
-                 markers=True, uirevision="grcompare"):
+                 markers=True, uirevision="grcompare", area_window=None):
     st = styles([c["name"] for c in curves])
     fig = go.Figure()
-    if normalize:
+    if area_window is not None:
+        fig.add_vrect(x0=area_window[0], x1=area_window[1], fillcolor="#adb5bd", opacity=0.15,
+                      line_width=0)
+    elif normalize:
         fig.add_vrect(x0=window[0], x1=window[1], fillcolor="#adb5bd", opacity=0.15,
                       line_width=0)
     if markers:
@@ -183,13 +387,15 @@ def build_figure(curves, *, normalize=True, window=NORM_WINDOW, r_range=R_RANGE,
         s = st[c["name"]]
         # Plot only the r range, so autoscale / double-click returns to it, not to r_max.
         sel = (c["r"] >= lo) & (c["r"] <= hi)
-        fig.add_scatter(x=c["r"][sel], y=c["y"][sel], mode="lines", name=c["label"],
+        fig.add_scatter(x=c["r"][sel], y=c["y"][sel], mode="lines", name=c.get("legend", c["label"]),
                         line=dict(color=s["color"], dash=s["dash"], width=1.5))
     fig.update_layout(
         # Own uirevision: zoom is kept while browsing curves, but a new r range resets it.
         xaxis=dict(title="r (Å)", range=list(r_range), uirevision=f"{lo:g}-{hi:g}"),
         yaxis_uirevision=f"{lo:g}-{hi:g}",
-        yaxis_title=("G(r) / max in %g–%g Å" % tuple(window)) if normalize else "G(r) (Å⁻²)",
+        yaxis_title=(("G(r) × s (area in %g–%g Å = reference's)" % tuple(area_window))
+                     if area_window is not None else
+                     ("G(r) / max in %g–%g Å" % tuple(window)) if normalize else "G(r) (Å⁻²)"),
         template="plotly_white", margin=dict(l=70, r=20, t=30, b=50), uirevision=uirevision,
         legend=dict(font=dict(size=10), bgcolor="rgba(255,255,255,0.7)"),
     )
@@ -216,6 +422,18 @@ def curves_csv(curves, r_range=None) -> str:
     buf.write("# G(r) comparison exported by XraySA\n")
     for c in curves:
         buf.write(f"# {c['label']}: scale (divided by) = {c['scale']:.6g}, offset = {c['offset']:g}\n")
+        if "s" in c:
+            qm = f", at qmax {c['qmax']:g} 1/A" if c.get("qmax") else ""
+            how = ("Gaussian + linear fit" if c.get("metric") == "fit" else "raw area") + \
+                (f" in {c['window'][0]:g}-{c['window'][1]:g} A" if c.get("window") else "")
+            buf.write(f"#   internal standard ({how}): s (multiplied) = {c['s']:.6g}, bond-peak area "
+                      f"before = {c['area']:.6g}, reference area = {c['ref_area']:.6g}{qm}\n")
+            if c.get("fit"):
+                f = c["fit"]
+                flag = "  ** residual > 10 % of peak" if f["residual"] > FIT_RESIDUAL_WARN else ""
+                buf.write(f"#   fit: centre = {f['centre']:.4f} A, FWHM = {f['fwhm']:.4f} A, "
+                          f"slope = {f['slope']:.4g}, residual = {f['residual'] * 100:.2f} % "
+                          f"of peak{flag}\n")
     if same:
         buf.write("r_A," + ",".join(c["label"] for c in curves) + "\n")
         r0 = cut_curves[0][1]
