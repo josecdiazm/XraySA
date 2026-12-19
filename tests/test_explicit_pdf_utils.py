@@ -131,7 +131,7 @@ class TestExplicitReduce(unittest.TestCase):
         for sensor, mm in ((None, None), ("CdTe", 1.0)):
             with self.subTest(sensor=sensor):
                 q, I_s, I_bg, sm1, alpha = self._synthetic(sensor, mm)
-                res = ex.explicit_reduce(q, I_s, COMP, I_bg=I_bg, energy_keV=self.E,
+                res = ex.explicit_reduce(q, I_s, COMP, I_bg=I_bg, energy_keV=self.E, rpoly=None,
                                          sensor=sensor, sensor_mm=mm, qmin=0.5, qmax=20)
                 qs, S = res["sq"]
                 np.testing.assert_allclose(S - 1, np.interp(qs, q, sm1), atol=2e-5)
@@ -146,7 +146,8 @@ class TestExplicitReduce(unittest.TestCase):
         b0 = 0.4
         tr = ex.transmission(COMP, self.E, 1.4, 1.2)
         I_s2 = I_s + b0 / alpha * ex.absorption_factor(q, self.E, tr["mu_t"])
-        res = ex.explicit_reduce(q, I_s2, COMP, I_bg=I_bg, energy_keV=self.E, flat_term=True)
+        res = ex.explicit_reduce(q, I_s2, COMP, I_bg=I_bg, energy_keV=self.E, flat_term=True,
+                                 rpoly=None)
         info = res["info"]
         self.assertAlmostEqual(info["flat_b"], b0, delta=1e-4)
         self.assertAlmostEqual(info["alpha"], alpha, delta=alpha * 1e-4)
@@ -156,7 +157,7 @@ class TestExplicitReduce(unittest.TestCase):
         cfg = ex.format_cfg(info, inputfile="a.chi")
         self.assertIn("flat_term_b = 0.4", cfg)
         self.assertIn("alpha*Ic = <f2> + C + b", cfg)
-        off = ex.explicit_reduce(q, I_s, COMP, I_bg=I_bg, energy_keV=self.E)
+        off = ex.explicit_reduce(q, I_s, COMP, I_bg=I_bg, energy_keV=self.E, rpoly=None)
         self.assertEqual(off["info"]["flat_b"], 0.0)
         self.assertIn("flat_term_b = off", ex.format_cfg(off["info"], inputfile="a.chi"))
         self.assertIn("transmission = not measured", ex.format_cfg(off["info"], inputfile="a.chi"))
@@ -171,9 +172,8 @@ class TestExplicitReduce(unittest.TestCase):
         np.testing.assert_allclose(k, np.round(k), atol=1e-6)
         r, G = res["gr"]
         self.assertEqual(len(r), 3001)
-        p = ex.explicit_reduce(q, I_s, COMP, I_bg=I_bg, energy_keV=self.E, poly_degree=2)
-        self.assertEqual(len(p["info"]["poly_coefficients"]), 3)
-        for bad in (dict(poly_degree=4), dict(fit_lo=25), dict(qmin=5, qmax=4)):
+        for bad in (dict(fit_lo=25), dict(qmin=5, qmax=4), dict(qmax=20, qmaxinst=18),
+                    dict(qmax=30), dict(rpoly=0.05)):
             with self.subTest(bad=bad), self.assertRaises(cu.ComptonError):
                 ex.explicit_reduce(q, I_s, COMP, I_bg=I_bg, energy_keV=self.E, **bad)
 
@@ -181,7 +181,7 @@ class TestExplicitReduce(unittest.TestCase):
         q, I_s, I_bg, sm1, _a = self._synthetic()
         # sample counted 2x as long as the blank: normalizing must undo it
         res = ex.explicit_reduce(q, 2 * I_s, COMP, I_bg=I_bg, energy_keV=self.E,
-                                 exposure_sample=600, exposure_bg=300)
+                                 exposure_sample=600, exposure_bg=300, rpoly=None)
         qs, S = res["sq"]
         np.testing.assert_allclose(S - 1, np.interp(qs, q, sm1), atol=2e-5)
         self.assertTrue(res["info"]["exposure_normalized"])
@@ -197,7 +197,8 @@ class TestExplicitReduce(unittest.TestCase):
         for key in ("mode = explicit_compton", "compton_breit_dirac_n = 2",
                     "detector_sensor = CdTe 1 mm", "integration_polarization_factor = 0.99",
                     "transmission_T = ", "mu_t = ", "alpha = ", "alpha_window = 12 20",
-                    "poly_degree = 0 (off)", "exposure_normalized = False"):
+                    "rpoly = 1.2", "rpoly_porder = ", "qmaxinst = 20",
+                    "exposure_normalized = False"):
             self.assertIn(key, cfg)
         with tempfile.TemporaryDirectory() as d:
             paths = ex.write_outputs(res, cfg, d, "s_avg")
@@ -206,6 +207,64 @@ class TestExplicitReduce(unittest.TestCase):
                               "s_avg_cx.iq", "s_avg_cx.sq"])
             r, G = read_gr(os.path.join(d, "s_avg_cx.gr"))
             np.testing.assert_allclose(G, res["gr"][1], rtol=1e-8, atol=1e-12)
+
+
+class TestRpoly(unittest.TestCase):
+    def test_porder_rule(self):
+        q = np.arange(45, 1980) * 0.0111180       # 0.50..21.99
+        self.assertAlmostEqual(ex.rpoly_porder(q, 1.2), 1.2 * (q[-1] - q[0]) / np.pi)
+
+    def test_removes_exact_polynomial(self):
+        q = np.arange(45, 1980) * 0.0111180
+        sig = 0.5 * np.sin(4.0 * q) * np.exp(-0.05 * q)    # structure at r ≈ 4 Å
+        poly = 0.3 * q - 0.04 * q ** 2 + 1e-3 * q ** 4     # no constant term
+        P, porder = ex.rpoly_correction(q, sig + poly, 1.2)
+        self.assertGreater(porder, 8)
+        P0, _ = ex.rpoly_correction(q, sig, 1.2)
+        np.testing.assert_allclose(P - P0, poly, atol=1e-8)   # linear in F: poly removed exactly
+
+    @unittest.skipUnless(cu.HAS_XRAYLIB, "xraylib not installed")
+    def test_reduce_fits_to_qmaxinst_and_truncates(self):
+        q = np.arange(30, 2400) * 0.0111180
+        t = cu.compton_terms(q, COMP, 74.465)
+        I_s = (t["f2"] + t["C"]) * (1 + 0.02 * q / 26)       # a slow error the polynomial removes
+        res = ex.explicit_reduce(q, I_s, COMP, energy_keV=74.465, qmax=18, qmaxinst=22, rpoly=1.2)
+        info = res["info"]
+        self.assertLessEqual(res["fq"][0][-1], 18 + 1e-9)
+        self.assertAlmostEqual(info["qmaxinst"], 22, delta=0.012)
+        self.assertAlmostEqual(info["porder"], 1.2 * (info["qmaxinst"] - 0.5) / np.pi, delta=0.02)
+        self.assertLess(np.abs(res["fq"][1]).max(), 0.05)
+        off = ex.explicit_reduce(q, I_s, COMP, energy_keV=74.465, qmax=18, qmaxinst=22, rpoly=None)
+        self.assertIsNone(off["info"]["porder"])
+        self.assertIn("rpoly = off", ex.format_cfg(off["info"], inputfile="a.chi"))
+
+
+try:
+    from diffpy.pdfgetx import PDFConfig, PDFGetter
+    HAS_PDFGETX = True
+except ImportError:
+    HAS_PDFGETX = False
+
+
+@unittest.skipUnless(HAS_PDFGETX, "pdfgetx not installed")
+class TestRpolyMatchesPdfgetx(unittest.TestCase):
+    def test_same_corrected_S(self):
+        q = np.arange(30, 2000) * 0.0111180
+        I = 1e4 * (np.exp(-q / 6) + 0.3) * (1 + 0.2 * np.sin(2.9 * q) * np.exp(-0.05 * q))
+        for rpoly, qmax in ((1.2, 18), (0.9, 20), (1.0, 16)):
+            with self.subTest(rpoly=rpoly, qmax=qmax):
+                cfg = PDFConfig()
+                cfg.dataformat, cfg.mode, cfg.composition = "QA", "xray", "C2H4O1"
+                cfg.qmin, cfg.qmax, cfg.qmaxinst, cfg.rpoly = 0.5, qmax, 21, rpoly
+                cfg.rmin, cfg.rmax, cfg.rstep = 0, 30, 0.01
+                pg = PDFGetter(cfg)
+                pg(q, I)
+                tr = [t for t in pg.transformations if "RPoly" in type(t).__name__][0]
+                x, y = np.asarray(tr.xin), np.asarray(tr.yin)
+                P, porder = ex.rpoly_correction(x, x * (y - 1), rpoly)
+                self.assertAlmostEqual(porder, tr.porder, places=9)
+                mine = np.interp(np.asarray(tr.xout), x, y - P / x)
+                np.testing.assert_allclose(mine, np.asarray(tr.yout), atol=1e-9)
 
 
 if __name__ == "__main__":

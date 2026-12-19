@@ -75,7 +75,7 @@ def absorption_factor(q, energy_keV: float, mu_t: float) -> np.ndarray:
 CX_SUFFIX = "_cx"
 OUTPUT_KINDS = ("iq", "sq", "fq", "gr")
 DEFAULT_FIT_FROM = 12.0      # Å⁻¹; the α window runs from here to qmax
-MAX_POLY_DEGREE = 3
+DEFAULT_RPOLY = 1.2         # Å, PDFgetX3's default
 _LABELS = {"iq": ("Q(Å$^{-1}$)", "alpha*Ic"), "sq": ("Q(Å$^{-1}$)", "S"),
            "fq": ("Q(Å$^{-1}$)", "F(Å$^{-1}$)"), "gr": ("r(Å)", "G(Å$^{-2}$)")}
 
@@ -94,6 +94,40 @@ def regular_grid(q, qmin: float, qmax: float) -> np.ndarray:
     if k1 <= k0:
         raise ComptonError(f"no data points in Q {qmin:g}–{qmax:g} Å⁻¹")
     return np.arange(k0, k1 + 1) * dq
+
+
+def rpoly_porder(q, rpoly: float) -> float:
+    """PDFgetX3's polynomial order: rpoly·(Q_last − Q_first)/π over the S(Q) grid."""
+    q = np.asarray(q, dtype=float)
+    return float(rpoly) * (q[-1] - q[0]) / np.pi
+
+
+def rpoly_correction(q, F, rpoly: float):
+    """
+    PDFgetX3's rpoly correction (TransformSQnormRPoly), reproduced: least-squares
+    polynomials F ≈ Σ_{k=1..n} c_k Q^k (no constant term) over the whole grid for
+    n = floor(porder) and floor(porder) + 1, blended with weights 1 − f and f
+    (f = the fractional part of porder). Subtracting P from F (S → S − P/Q)
+    removes slowly varying errors without touching G(r) above about rpoly.
+    Matches pdfgetx 2.4.0 to ~1e-12. Returns (P, porder).
+    """
+    q = np.asarray(q, dtype=float)
+    F = np.asarray(F, dtype=float)
+    porder = rpoly_porder(q, rpoly)
+    lo = int(np.floor(porder))
+    frac = porder - lo
+    if lo < 1:
+        raise ComptonError(f"rpoly {rpoly:g} Å is too small for this Q range (order {porder:.2f} < 1)")
+    if len(q) <= lo + 2:
+        raise ComptonError("too few Q points for the rpoly polynomial")
+    x = q / q[-1]          # scaled basis: Q^9 up to ~1e12 is ill-conditioned otherwise
+
+    def fit(n):
+        A = np.column_stack([x ** k for k in range(1, n + 1)])
+        return A @ np.linalg.lstsq(A, F, rcond=None)[0]
+
+    P = fit(lo) if frac == 0 else (1 - frac) * fit(lo) + frac * fit(lo + 1)
+    return P, porder
 
 
 def gr_from_fq(q, F, rmin: float, rmax: float, rstep: float):
@@ -140,9 +174,9 @@ def explicit_reduce(q, I_sample, composition: str, *, I_bg=None,
                     sensor=None, sensor_mm=None, threshold_eV=None,
                     density: float = DEFAULT_DENSITY, thickness_mm: float = DEFAULT_THICKNESS_MM,
                     bgscale=None, fit_lo: float = DEFAULT_FIT_FROM, fit_hi=None,
-                    qmin: float = 0.5, qmax: float = 20.0,
+                    qmin: float = 0.5, qmax: float = 20.0, qmaxinst=None,
                     rmin: float = 0.0, rmax: float = 30.0, rstep: float = 0.01,
-                    poly_degree: int = 0, exposure_sample=None, exposure_bg=None,
+                    rpoly=DEFAULT_RPOLY, exposure_sample=None, exposure_bg=None,
                     apply_polarization: bool = False, flat_term: bool = False) -> dict:
     """
     Explicit-Compton reduction of one pattern (Q in Å⁻¹).
@@ -154,23 +188,32 @@ def explicit_reduce(q, I_sample, composition: str, *, I_bg=None,
       2. α: least squares α·I_c ≈ ⟨f²⟩ + C over fit_lo ≤ Q ≤ fit_hi (default qmax);
          with flat_term (off by default), α·I_c ≈ ⟨f²⟩ + C + b, b a constant
       3. S = (α·I_c − ⟨f²⟩ − C − b)/⟨f⟩² + 1,  F = Q(S − 1)   (b = 0 when off)
-      4. optional: subtract a degree-1..3 polynomial in Q fitted to F over [qmin, qmax]
+         (steps 0–3 on the grid qmin..qmaxinst, qmaxinst clipped to the data)
+      4. rpoly correction (PDFgetX3-equivalent, rpoly_correction; default 1.2 Å,
+         None or 0 = off), then truncation at qmax
       5. G(r) from F on the regular grid (gr_from_fq)
 
     Returns arrays "iq" (α·I_c), "sq", "fq", "gr" as (x, y) and "info" with
     every number the .cfg records.
     """
-    if not 0 <= int(poly_degree) <= MAX_POLY_DEGREE:
-        raise ComptonError(f"polynomial degree must be 0–{MAX_POLY_DEGREE} (0 = off)")
     if not 0 < qmin < qmax:
         raise ComptonError(f"need 0 < qmin < qmax (got {qmin:g}, {qmax:g})")
+    rpoly = None if rpoly in (None, "") or float(rpoly) <= 0 else float(rpoly)
     fit_hi = qmax if fit_hi in (None, "") else float(fit_hi)
     fit_lo = float(fit_lo)
     if not qmin <= fit_lo < fit_hi <= qmax:
         raise ComptonError(f"α window {fit_lo:g}–{fit_hi:g} Å⁻¹ must lie inside "
                            f"qmin–qmax ({qmin:g}–{qmax:g})")
     q = np.asarray(q, dtype=float)
-    qg = regular_grid(q, qmin, qmax)
+    # Like PDFgetX3: S(Q) is built (and rpoly fitted) over qmin..qmaxinst, the
+    # latter clipped to the data, then truncated at qmax for the outputs and G.
+    qmaxinst = qmax if qmaxinst in (None, "") else float(qmaxinst)
+    if qmaxinst < qmax:
+        raise ComptonError(f"qmaxinst ({qmaxinst:g}) must be ≥ qmax ({qmax:g})")
+    qmaxinst = min(qmaxinst, float(q[-1]))
+    if qmaxinst < qmax - 1e-9:
+        raise ComptonError(f"qmax {qmax:g} Å⁻¹ is beyond the data ({q[-1]:g})")
+    qg = regular_grid(q, qmin, qmaxinst)
     Is = np.interp(qg, q, np.asarray(I_sample, dtype=float))
     Ib = None if I_bg is None else np.interp(qg, q, np.asarray(I_bg, dtype=float))
 
@@ -211,11 +254,14 @@ def explicit_reduce(q, I_sample, composition: str, *, I_bg=None,
 
     S = (alpha * Ic - model - flat_b) / t["f_sq"] + 1.0
     F = qg * (S - 1.0)
-    poly = None
-    if int(poly_degree) > 0:
-        poly = np.polyfit(qg, F, int(poly_degree))
-        F = F - np.polyval(poly, qg)
+    porder = None
+    if rpoly is not None:
+        P, porder = rpoly_correction(qg, F, rpoly)
+        F = F - P
         S = F / qg + 1.0
+    keep = qg <= qmax + 1e-9
+    qg, F, S, Ic, model = qg[keep], F[keep], S[keep], Ic[keep], model[keep]
+    k_qmax = float(t["k"][keep][-1])
     r, G = gr_from_fq(qg, F, rmin, rmax, rstep)
 
     info = {
@@ -226,11 +272,11 @@ def explicit_reduce(q, I_sample, composition: str, *, I_bg=None,
         "mu_rho": tr["mu_rho"], "mu_t": tr["mu_t"], "T": tr["T"], "bgscale": b,
         "bgscale_is_T": bgscale in (None, ""), "alpha": alpha, "fit_lo": fit_lo,
         "fit_hi": fit_hi, "qmin": qmin, "qmax": qmax, "rmin": rmin, "rmax": rmax,
-        "rstep": rstep, "qstep": float(qg[1] - qg[0]), "poly_degree": int(poly_degree),
-        "poly_coefficients": None if poly is None else [float(c) for c in poly],
+        "rstep": rstep, "qstep": float(qg[1] - qg[0]), "qmaxinst": qmaxinst,
+        "rpoly": rpoly, "porder": porder,
         "exposure_sample": exposure_sample, "exposure_bg": exposure_bg,
         "exposure_normalized": exposure_norm, "polarization_applied_here": bool(apply_polarization),
-        "k_at_qmax": float(t["k"][-1]),
+        "k_at_qmax": k_qmax,
         "flat_term": bool(flat_term), "flat_b": flat_b,
         "flat_b_rel_qmax": flat_b / float(model[-1]),
     }
@@ -286,8 +332,12 @@ def format_cfg(info: dict, *, inputfile: str, backgroundfile=None,
           if info.get("flat_term") else ["flat_term_b = off"]),
         f"qmin = {info['qmin']:g}", f"qmax = {info['qmax']:g}",
         f"qstep = {info['qstep']:.10g}",
-        f"poly_degree = {info['poly_degree']}" + ("" if info["poly_degree"] else " (off)"),
-        f"poly_coefficients = {fmt(info['poly_coefficients'])}",
+        f"qmaxinst = {info['qmaxinst']:g}",
+        (f"rpoly = {info['rpoly']:g}" if info["rpoly"] else "rpoly = off"),
+        f"rpoly_porder = {fmt(info['porder'])}",
+        "rpoly_definition = PDFgetX3-equivalent: porder = rpoly*(Q_last - Q_first)/pi over "
+        "qmin..qmaxinst; F fit by sum c_k Q^k (k >= 1) at floor/ceil(porder), blended by "
+        "the fractional part; S -> S - P/Q; then truncated at qmax",
         f"rmin = {info['rmin']:g}", f"rmax = {info['rmax']:g}", f"rstep = {info['rstep']:g}", "",
         "# Corrections already applied in integration (not re-applied); the",
         "# polarization factor is integration_polarization_factor above",
