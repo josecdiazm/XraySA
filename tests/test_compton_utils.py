@@ -107,6 +107,15 @@ class TestCompton(unittest.TestCase):
         none = cu.cfg_lines(energy_keV=74.465, n=2)
         self.assertIn("integration_polarization_factor = none", none)
         self.assertIn("detector_oblique_correction = none", none)
+        self.assertIn("detector_threshold_eV = unknown", none)
+        thr = cu.cfg_lines(energy_keV=74.465, n=2, threshold_eV=37000)
+        self.assertIn("detector_threshold_eV = 37000 (recorded, not modeled)", thr)
+
+    def test_preset_threshold_and_note(self):
+        self.assertEqual(cu.DETECTOR_PRESETS["28-ID-1 Pilatus3 X CdTe 2M"]["threshold_eV"], 37000)
+        self.assertIn("all elastic and Compton", cu.threshold_note(20.0, 74.465, 37000))
+        self.assertIn("cuts Compton", cu.threshold_note(20.0, 74.465, 74000))
+        self.assertEqual(cu.threshold_note(20.0, 74.465, None), "")
 
     def test_detector_eta(self):
         q = np.array([0.0, 10.0, 20.0])

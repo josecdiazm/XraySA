@@ -137,7 +137,9 @@ def compton_terms(q, formula: str, energy_keV: float = DEFAULT_ENERGY_KEV, *,
 SENSORS = {"CdTe": 5.85, "Si": 2.329, "GaAs": 5.3176}
 # Presets fill the sensor, thickness and Breit-Dirac n; every field stays editable.
 DETECTOR_PRESETS = {
-    "28-ID-1 Pilatus3 X CdTe 2M": {"sensor": "CdTe", "thickness_mm": 1.0, "n": 2},
+    # threshold from the raw Pilatus TIFF headers (Threshold_setting, all 748 images)
+    "28-ID-1 Pilatus3 X CdTe 2M": {"sensor": "CdTe", "thickness_mm": 1.0, "n": 2,
+                                   "threshold_eV": 37000},
 }
 
 
@@ -145,6 +147,19 @@ def compton_energy(q, energy_keV: float) -> np.ndarray:
     """Energy (keV) of photons Compton-scattered to the 2theta of Q."""
     tth = two_theta(q, energy_keV)
     return energy_keV / (1 + (energy_keV / ELECTRON_REST_KEV) * (1 - np.cos(tth)))
+
+
+def threshold_note(q_max, energy_keV, threshold_eV):
+    """One line comparing the detector threshold with the lowest Compton energy (at q_max)."""
+    if threshold_eV in (None, ""):
+        return ""
+    thr = float(threshold_eV) / 1000
+    e_c = float(np.atleast_1d(compton_energy([q_max], energy_keV))[0])
+    if thr < e_c:
+        return (f"Threshold {thr:g} keV < Compton energy at Qmax ({e_c:.2f} keV): "
+                "all elastic and Compton photons are counted.")
+    return (f"Threshold {thr:g} keV ≥ Compton energy at Qmax ({e_c:.2f} keV): "
+            "the threshold cuts Compton photons, which this model does not handle.")
 
 
 def _sensor_set(material, thickness_mm) -> bool:
@@ -228,11 +243,13 @@ def fit_scale(q, target, model, q_lo: float, q_hi: float) -> float:
 
 
 def cfg_lines(*, energy_keV: float, n: int, sensor: str | None = None, thickness_mm=None,
-              polarization_factor=None, source: str = "xraylib") -> list[str]:
+              polarization_factor=None, threshold_eV=None,
+              source: str = "xraylib") -> list[str]:
     """
     'key = value' lines recording the Compton settings in an output .cfg:
     energy, Breit-Dirac exponent n, the detector sensor (eta and the
-    oblique-incidence factor both follow from it), the atomic-data
+    oblique-incidence factor both follow from it), the detector energy
+    threshold (recorded only; it is not modeled), the atomic-data
     source, and the polarization factor integration already applied (never
     re-applied here). Used only by the explicit mode's outputs.
     """
@@ -248,6 +265,8 @@ def cfg_lines(*, energy_keV: float, n: int, sensor: str | None = None, thickness
           if _sensor_set(sensor, thickness_mm) else
           ["detector_sensor = none", "detector_eta = 1",
            "detector_oblique_correction = none"]),
+        "detector_threshold_eV = " + ("unknown" if threshold_eV in (None, "")
+                                      else f"{float(threshold_eV):g} (recorded, not modeled)"),
         f"compton_tables = {source} {version} (FF_Rayl, SF_Compt)",
         f"integration_polarization_factor = {pol}",
     ]

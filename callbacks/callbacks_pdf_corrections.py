@@ -14,7 +14,7 @@ import os
 
 import numpy as np
 import plotly.graph_objects as go
-from dash import Input, Output, State, callback, no_update
+from dash import Input, Output, State, callback, html, no_update
 from dash.exceptions import PreventUpdate
 
 from callbacks._shared import register_folder_browse_callback
@@ -168,6 +168,7 @@ if HAS_PDFGETX:
         Output("pdf-cx-sensor", "value"),
         Output("pdf-cx-sensor-mm", "value"),
         Output("pdf-cx-n", "value"),
+        Output("pdf-cx-threshold", "value"),
         Input("pdf-cx-preset", "value"),
         prevent_initial_call=True,
     )
@@ -176,7 +177,8 @@ if HAS_PDFGETX:
         preset = cu.DETECTOR_PRESETS.get(name)
         if not preset:
             raise PreventUpdate
-        return preset["sensor"], preset["thickness_mm"], preset["n"]
+        return (preset["sensor"], preset["thickness_mm"], preset["n"],
+                preset.get("threshold_eV"))
 
     @callback(
         Output("pdf-cx-energy", "value"),
@@ -207,9 +209,10 @@ if HAS_PDFGETX:
         Input("pdf-qmax", "value"),
         Input("pdf-cx-passes-folder", "value"),
         Input("pdf-cx-meta-folder", "value"),
+        Input("pdf-cx-threshold", "value"),
     )
     def update_diagnostics(sample, background, composition, energy, n, sensor, mm, qmax,
-                           passes_folder, meta_folder):
+                           passes_folder, meta_folder, threshold_eV=None):
         if not cu.HAS_XRAYLIB:
             return _blank(""), "", ""
         diag = ""
@@ -235,5 +238,9 @@ if HAS_PDFGETX:
                    f"{float(np.atleast_1d(cu.oblique_factor([qmax], float(energy), sensor, mm))[0]):.4f}")
         readout = (f"Compton share at Qmax ({qmax:g} Å⁻¹): {(1 - k) * 100:.1f} % "
                    f"(k = {k:.3f}{eta_txt})")
+        thr = cu.threshold_note(qmax, float(energy), threshold_eV)
+        if thr:
+            readout = html.Div([html.Div(readout),
+                                html.Div(thr, style={"fontWeight": 400, "fontSize": "0.85rem"})])
         uirev = (sample or {}).get("name", "k")
         return _k_figure(q, t["k"], qmax, uirev), readout, diag

@@ -128,7 +128,9 @@ def _corrections_section():
                                    options=[{"label": m, "value": m} for m in SENSORS],
                                    style={"width": "90px", "fontSize": "0.85rem"}),
                       html.Span("thickness (mm)", style={**small, "marginLeft": "8px"}),
-                      _num("pdf-cx-sensor-mm", None, "70px")], style=row),
+                      _num("pdf-cx-sensor-mm", None, "70px"),
+                      html.Span("threshold (eV)", style={**small, "marginLeft": "8px"}),
+                      _num("pdf-cx-threshold", None, "80px")], style=row),
             html.Div("η = ε(E′)/ε(E), the sensor's efficiency at the Compton-shifted energy "
                      "relative to the elastic one. Off (η = 1) when blank.",
                      style={**_HINT_STYLE, "marginTop": 0, "marginBottom": "8px"}),
