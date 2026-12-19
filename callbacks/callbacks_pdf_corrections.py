@@ -329,6 +329,19 @@ if HAS_PDFGETX:
         return {} if mode == "explicit" and cu.HAS_XRAYLIB else {"display": "none"}
 
     @callback(
+        Output("pdf-cx-density", "value"),
+        Output("pdf-cx-thickness", "value"),
+        Input("pdf-sample-store", "data"),
+        prevent_initial_call=True,
+    )
+    def reset_density_thickness(sample):
+        """ρ and t belong to one sample: back to the defaults on every new load
+        (the values used are recorded in each _cx.cfg)."""
+        if not sample:
+            raise PreventUpdate
+        return ep.DEFAULT_DENSITY, ep.DEFAULT_THICKNESS_MM
+
+    @callback(
         Output("pdf-cx-trans", "children"),
         Input("pdf-composition", "value"),
         Input("pdf-cx-energy", "value"),

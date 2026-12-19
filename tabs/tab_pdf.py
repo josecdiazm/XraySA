@@ -126,7 +126,8 @@ def _corrections_section():
                           html.Span("thickness (mm)", style={**small, "marginLeft": "8px"}),
                           _num("pdf-cx-thickness", DEFAULT_THICKNESS_MM, "70px")], style=row),
                 html.Div(id="pdf-cx-trans", style={"fontSize": "0.85rem", "marginBottom": "4px"}),
-                html.Div("Per sample: set ρ and t for the loaded file (both go into the cfg). "
+                html.Div("Per sample: set ρ and t for the loaded file; they reset to the defaults on "
+                         "each new load (the values used go into the cfg). "
                          "Transmission was not measured, so T and A(2θ) come from the "
                          "composition and this ρ·t.",
                          style={**_HINT_STYLE, "marginTop": 0, "marginBottom": "6px"}),
