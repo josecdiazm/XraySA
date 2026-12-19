@@ -18,7 +18,10 @@ import plotly.graph_objects as go
 
 NORM_WINDOW = (1.30, 1.60)
 BOND_WINDOW = (1.35, 1.60)   # bond-peak height = max G(r) here (validation readouts)
-BOND_AREA_WINDOW = (1.30, 1.70)   # internal standard: bond-peak area of the weighted G(r)
+BOND_AREA_WINDOW = (1.30, 1.70)   # internal standard, raw metric: trapezoid area of the weighted G
+BOND_FIT_WINDOW = (1.20, 1.80)    # internal standard, fitted metric: Gaussian + linear background
+AREA_METRICS = ("fit", "raw")     # "fit" is the default
+FIT_RESIDUAL_WARN = 0.10          # flag fits whose rms residual exceeds 10 % of the peak
 R_RANGE = (0.0, 8.0)
 MARKERS = (2.0, 2.5, 2.8, 3.1, 3.7, 3.85, 4.8)
 
@@ -224,6 +227,44 @@ def _window_max(r, g, window):
     return float(np.max(g[sel]))
 
 
+def fit_gauss_linear(r, g, window=BOND_FIT_WINDOW) -> dict:
+    """
+    Least-squares G ≈ A/(σ√(2π))·exp(−(r−c)²/2σ²) + a + b·r over the window.
+    Returns {"area": A, "centre": c, "fwhm": 2.3548σ, "slope": b, "intercept": a,
+    "residual": rms(fit − G)/max(G)}. The linear term absorbs the local
+    background under the bond peak (the −4πρ0 r line, tails of neighbouring
+    peaks), which the raw window area includes.
+    """
+    from scipy.optimize import curve_fit
+    lo, hi = float(window[0]), float(window[1])
+    if not lo < hi:
+        raise GrCompareError(f"fit window needs lo < hi (got {lo:g}–{hi:g} Å)")
+    sel = (r >= lo) & (r <= hi)
+    x, y = np.asarray(r, dtype=float)[sel], np.asarray(g, dtype=float)[sel]
+    if len(x) < 8:
+        raise GrCompareError(f"too few r points in the fit window {lo:g}–{hi:g} Å")
+    b0 = (y[-1] - y[0]) / (x[-1] - x[0])
+    a0 = y[0] - b0 * x[0]
+    above = y - (a0 + b0 * x)
+    c0 = float(x[np.argmax(above)])
+    area0 = max(float(np.trapezoid(np.clip(above, 0, None), x)), 1e-6)
+
+    def model(xx, A, c, sig, a, b):
+        return A / (sig * np.sqrt(2 * np.pi)) * np.exp(-0.5 * ((xx - c) / sig) ** 2) + a + b * xx
+
+    try:
+        p, _cov = curve_fit(model, x, y, p0=[area0, c0, 0.08, a0, b0],
+                            bounds=([0, lo, 0.005, -np.inf, -np.inf],
+                                    [np.inf, hi, (hi - lo), np.inf, np.inf]), maxfev=20000)
+    except (RuntimeError, ValueError) as exc:
+        raise GrCompareError(f"Gaussian + linear fit failed in {lo:g}–{hi:g} Å ({exc})") from None
+    A, c, sig, a, b = (float(v) for v in p)
+    peak = float(np.max(np.abs(y))) or 1.0
+    resid = float(np.sqrt(np.mean((model(x, *p) - y) ** 2))) / peak
+    return {"area": A, "centre": c, "fwhm": 2 * np.sqrt(2 * np.log(2)) * sig,
+            "slope": b, "intercept": a, "residual": resid}
+
+
 def _window_area(r, g, window):
     sel = (r >= window[0]) & (r <= window[1])
     if sel.sum() < 2:
@@ -232,7 +273,8 @@ def _window_area(r, g, window):
 
 
 def prepare_curves(folder, names, *, normalize=True, window=NORM_WINDOW, offset=0.0,
-                   weight_ref=None, area_standard=False, area_window=BOND_AREA_WINDOW):
+                   weight_ref=None, area_standard=False, area_window=BOND_AREA_WINDOW,
+                   area_metric="fit", fit_window=BOND_FIT_WINDOW):
     """
     [{"name", "label", "r", "y", "scale"}] in the given order, plus a list of
     warnings for files that were skipped. y = G/scale + i·offset, where scale
@@ -243,10 +285,13 @@ def prepare_curves(folder, names, *, normalize=True, window=NORM_WINDOW, offset=
     skipped with a warning.
 
     area_standard (needs weight_ref): internal standard. Each weighted G is
-    multiplied by s = A_ref/A, A its trapezoid area in area_window and A_ref the
-    reference's, so every bond-peak area equals the reference's. It replaces
+    multiplied by s = A_ref/A so every bond-peak area equals the reference's.
+    area_metric "fit" (default): A = area of a Gaussian fitted with a linear
+    background over fit_window (fit_gauss_linear); "raw": A = trapezoid area
+    in area_window, which includes the −4πρ0 r baseline. It replaces
     max-normalization (normalize is ignored); scale = 1/s, and each curve also
-    gets "s", "area", "ref_area", "qmax" (from its _cx.cfg) and a legend "×s".
+    gets "s", "area", "ref_area", "metric", "qmax" (from its _cx.cfg), a legend
+    "×s" and, for "fit", "fit" (centre, FWHM, residual, ...).
     """
     try:
         lo, hi = float(window[0]), float(window[1])
@@ -266,14 +311,24 @@ def prepare_curves(folder, names, *, normalize=True, window=NORM_WINDOW, offset=
         if not weight_ref:
             raise GrCompareError("the internal standard needs per-sulfonate weighting and a "
                                  "reference")
+        if area_metric not in AREA_METRICS:
+            raise GrCompareError(f"unknown internal-standard metric {area_metric!r}")
+        win = fit_window if area_metric == "fit" else area_window
         try:
-            a_lo, a_hi = float(area_window[0]), float(area_window[1])
+            a_lo, a_hi = float(win[0]), float(win[1])
         except (TypeError, ValueError):
             raise GrCompareError("internal-standard window must be two numbers")
         if not a_lo < a_hi:
             raise GrCompareError(f"internal-standard window needs lo < hi (got {a_lo:g}–{a_hi:g} Å)")
+
+        def metric(r_, g_):
+            if area_metric == "fit":
+                f = fit_gauss_linear(r_, g_, (a_lo, a_hi))
+                return f["area"], f
+            return _window_area(r_, g_, (a_lo, a_hi)), None
+
         r_ref, g_ref, _c = weighted_cx_gr(folder, weight_ref, ref_comp)
-        ref_area = _window_area(r_ref, g_ref, (a_lo, a_hi))
+        ref_area, _f = metric(r_ref, g_ref)
         if ref_area <= 0:
             raise GrCompareError(f"reference area in {a_lo:g}–{a_hi:g} Å is {ref_area:.3g} (≤ 0)")
         normalize = False
@@ -290,13 +345,14 @@ def prepare_curves(folder, names, *, normalize=True, window=NORM_WINDOW, offset=
                 raise GrCompareError(f"maximum in {lo:g}–{hi:g} Å is {scale:.3g} (≤ 0); can't normalize")
             extra = {}
             if area_standard:
-                area = _window_area(r, g, (a_lo, a_hi))
+                area, fit = metric(r, g)
                 if area <= 0:
                     raise GrCompareError(f"area in {a_lo:g}–{a_hi:g} Å is {area:.3g} (≤ 0); "
                                          "can't scale to the reference")
                 s = ref_area / area
                 scale = 1.0 / s
-                extra = {"s": s, "area": area, "ref_area": ref_area,
+                extra = {"s": s, "area": area, "ref_area": ref_area, "metric": area_metric,
+                         "window": (a_lo, a_hi), "fit": fit,
                          "qmax": cx_qmax(folder, name), "legend": f"{label(name)} ×{s:.3f}"}
         except (GrCompareError, OSError) as exc:
             warnings.append(f"{name}: {exc}")
@@ -368,8 +424,16 @@ def curves_csv(curves, r_range=None) -> str:
         buf.write(f"# {c['label']}: scale (divided by) = {c['scale']:.6g}, offset = {c['offset']:g}\n")
         if "s" in c:
             qm = f", at qmax {c['qmax']:g} 1/A" if c.get("qmax") else ""
-            buf.write(f"#   internal standard: s (multiplied) = {c['s']:.6g}, bond-peak area "
+            how = ("Gaussian + linear fit" if c.get("metric") == "fit" else "raw area") + \
+                (f" in {c['window'][0]:g}-{c['window'][1]:g} A" if c.get("window") else "")
+            buf.write(f"#   internal standard ({how}): s (multiplied) = {c['s']:.6g}, bond-peak area "
                       f"before = {c['area']:.6g}, reference area = {c['ref_area']:.6g}{qm}\n")
+            if c.get("fit"):
+                f = c["fit"]
+                flag = "  ** residual > 10 % of peak" if f["residual"] > FIT_RESIDUAL_WARN else ""
+                buf.write(f"#   fit: centre = {f['centre']:.4f} A, FWHM = {f['fwhm']:.4f} A, "
+                          f"slope = {f['slope']:.4g}, residual = {f['residual'] * 100:.2f} % "
+                          f"of peak{flag}\n")
     if same:
         buf.write("r_A," + ",".join(c["label"] for c in curves) + "\n")
         r0 = cut_curves[0][1]

@@ -128,7 +128,8 @@ class TestInternalStandard(unittest.TestCase):
             with self.subTest(window=win):
                 curves, warn = g.prepare_curves(self.d, [self.ref, self.cs, self.n117],
                                                 weight_ref=self.ref, area_standard=True,
-                                                area_window=win, normalize=True, offset=0.5)
+                                                area_metric="raw", area_window=win,
+                                                normalize=True, offset=0.5)
                 self.assertEqual(warn, [])
                 by = {c["name"]: c for c in curves}
                 self.assertAlmostEqual(by[self.ref]["s"], 1.0, places=12)
@@ -144,7 +145,8 @@ class TestInternalStandard(unittest.TestCase):
         with open(os.path.join(self.d, "plain.gr"), "w") as fh:
             fh.write("1 2\n2 3\n")
         curves, warn = g.prepare_curves(self.d, [self.ref, self.neg, "plain.gr"],
-                                        weight_ref=self.ref, area_standard=True)
+                                        weight_ref=self.ref, area_standard=True,
+                                        area_metric="raw")
         self.assertEqual([c["name"] for c in curves], [self.ref])
         self.assertTrue(any("≤ 0" in w for w in warn))
         self.assertTrue(any("not an explicit-Compton" in w for w in warn))
@@ -152,13 +154,16 @@ class TestInternalStandard(unittest.TestCase):
             g.prepare_curves(self.d, [self.ref], area_standard=True)          # no weighting
         with self.assertRaises(g.GrCompareError):
             g.prepare_curves(self.d, [self.ref], weight_ref=self.ref, area_standard=True,
-                             area_window=(1.7, 1.3))
+                             area_metric="raw", area_window=(1.7, 1.3))
+        with self.assertRaises(g.GrCompareError):
+            g.prepare_curves(self.d, [self.ref], weight_ref=self.ref, area_standard=True,
+                             area_metric="peak")
 
     def test_csv_and_family(self):
         curves, _ = g.prepare_curves(self.d, [self.ref, self.cs], weight_ref=self.ref,
-                                     area_standard=True)
+                                     area_standard=True, area_metric="raw")
         text = g.curves_csv(curves)
-        self.assertIn("internal standard: s (multiplied) = ", text)
+        self.assertIn("internal standard (raw area in 1.3-1.7 A): s (multiplied) = ", text)
         self.assertIn("at qmax 20", text)
         self.assertEqual(g.family(self.cs), "SPMA-GDMA")
         self.assertEqual(g.family(self.n117), "N117")
@@ -166,3 +171,59 @@ class TestInternalStandard(unittest.TestCase):
         off, _ = g.prepare_curves(self.d, [self.ref, self.cs], weight_ref=self.ref)
         self.assertNotIn("internal standard", g.curves_csv(off))
         self.assertTrue(all("s" not in c and "legend" not in c for c in off))
+
+
+class TestGaussLinearFit(unittest.TestCase):
+    R = np.arange(0, 1001) * 0.01
+
+    def _gauss(self, A, c, sig):
+        return A / (sig * np.sqrt(2 * np.pi)) * np.exp(-0.5 * ((self.R - c) / sig) ** 2)
+
+    CASES = ((0.8, 1.47, 0.095, 0.5, -2.0),     # GDMA-like
+             (1.6, 1.38, 0.105, -1.0, 2.5),     # N117-like: near the window's low edge
+             (0.4, 1.52, 0.085, 0.0, -3.3))     # narrow, on a steep negative line
+
+    def test_recovers_gaussian_on_sloped_line(self):
+        for A, c, sig, a, b in self.CASES:
+            with self.subTest(A=A, c=c, b=b):
+                f = g.fit_gauss_linear(self.R, self._gauss(A, c, sig) + a + b * self.R)
+                self.assertAlmostEqual(f["area"] / A, 1.0, delta=0.01)
+                self.assertAlmostEqual(f["centre"], c, delta=0.003)
+                self.assertAlmostEqual(f["fwhm"] / (2.3548 * sig), 1.0, delta=0.01)
+                self.assertAlmostEqual(f["slope"], b, delta=0.01 * abs(b) + 0.01)
+                self.assertLess(f["residual"], 0.01)
+
+    def test_unbiased_with_noise(self):
+        # 0.5 % white noise on the peak height: mean recovered area within 1 %
+        for A, c, sig, a, b in self.CASES:
+            with self.subTest(A=A, c=c):
+                h = A / (sig * np.sqrt(2 * np.pi))
+                clean = self._gauss(A, c, sig) + a + b * self.R
+                areas = [g.fit_gauss_linear(self.R, clean + np.random.default_rng(k).normal(
+                    0, 0.005 * h, len(self.R)))["area"] / A for k in range(20)]
+                self.assertAlmostEqual(float(np.mean(areas)), 1.0, delta=0.01)
+
+    def test_residual_flags_a_poor_fit(self):
+        g_ = self._gauss(0.3, 1.30, 0.03) + self._gauss(0.3, 1.70, 0.03)   # two narrow peaks
+        f = g.fit_gauss_linear(self.R, g_)
+        self.assertGreater(f["residual"], g.FIT_RESIDUAL_WARN)
+        with self.assertRaises(g.GrCompareError):
+            g.fit_gauss_linear(self.R, g_, (1.8, 1.2))
+
+
+@unittest.skipUnless(cu.HAS_XRAYLIB, "xraylib not installed")
+class TestInternalStandardFit(TestInternalStandard):
+    def test_fit_is_default(self):
+        curves, warn = g.prepare_curves(self.d, [self.ref, self.cs], weight_ref=self.ref,
+                                        area_standard=True)
+        self.assertEqual(warn, [])
+        by = {c["name"]: c for c in curves}
+        f_ref = g.fit_gauss_linear(by[self.ref]["r"], by[self.ref]["G"])
+        f_cs = g.fit_gauss_linear(by[self.cs]["r"], by[self.cs]["G"])
+        self.assertEqual(by[self.cs]["metric"], "fit")
+        self.assertEqual(by[self.cs]["window"], g.BOND_FIT_WINDOW)
+        self.assertAlmostEqual(by[self.cs]["s"], f_ref["area"] / f_cs["area"], places=9)
+        self.assertAlmostEqual(by[self.cs]["fit"]["centre"], 1.5, delta=0.01)
+        text = g.curves_csv(curves)
+        self.assertIn("internal standard (Gaussian + linear fit in 1.2-1.8 A)", text)
+        self.assertIn("fit: centre = ", text)

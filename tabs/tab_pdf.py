@@ -15,7 +15,7 @@ from utils.compton_utils import (
 )
 from utils.explicit_pdf_utils import DEFAULT_DENSITY, DEFAULT_THICKNESS_MM
 from utils.grcompare_utils import (
-    BOND_AREA_WINDOW as GRC_AREA_WINDOW, MARKERS as GRC_MARKERS, NORM_WINDOW as GRC_NORM_WINDOW,
+    BOND_AREA_WINDOW as GRC_AREA_WINDOW, BOND_FIT_WINDOW as GRC_FIT_WINDOW, MARKERS as GRC_MARKERS, NORM_WINDOW as GRC_NORM_WINDOW,
     R_RANGE as GRC_R_RANGE,
 )
 
@@ -255,7 +255,19 @@ def _gr_compare_panel():
                                             "value": "on"}],
                                   value=[], inputStyle={"marginRight": "4px"},
                                   style={"fontSize": "0.9rem", "marginBottom": "4px"}),
-                    html.Div([html.Span("Area window (Å)", style=small),
+                    dcc.RadioItems(id="grc-area-metric", value="fit",
+                                   options=[{"label": " Fitted (Gaussian + linear background)",
+                                             "value": "fit"},
+                                            {"label": " Raw area (includes −4πρ0 r)",
+                                             "value": "raw"}],
+                                   inputStyle={"marginRight": "4px"},
+                                   labelStyle={"display": "block", "fontSize": "0.85rem"},
+                                   style={"marginLeft": "18px", "marginBottom": "4px"}),
+                    html.Div([html.Span("Fit window (Å)", style=small),
+                              _num("grc-fit-lo", GRC_FIT_WINDOW[0]),
+                              html.Span("–", style={"margin": "0 4px"}),
+                              _num("grc-fit-hi", GRC_FIT_WINDOW[1])], style=row),
+                    html.Div([html.Span("Raw-area window (Å)", style=small),
                               _num("grc-area-lo", GRC_AREA_WINDOW[0]),
                               html.Span("–", style={"margin": "0 4px"}),
                               _num("grc-area-hi", GRC_AREA_WINDOW[1])], style=row),
