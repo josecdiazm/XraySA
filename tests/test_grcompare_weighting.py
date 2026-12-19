@@ -85,3 +85,84 @@ class TestWeighting(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _write_pair_cx(folder, stem, composition, amp, qmax=20.0):
+    """A minimal _cx set: F(Q) of one pair shell at 1.5 Å with amplitude amp."""
+    from utils import explicit_pdf_utils as ex
+    dq = 0.0111180
+    q = np.arange(45, int(qmax / dq) + 1) * dq
+    F = amp * np.sin(1.5 * q) * np.exp(-0.5 * (0.06 * q) ** 2)
+    r, G = ex.gr_from_fq(q, F, 0.0, 10.0, 0.01)
+    cfg = (f"[DEFAULT]\ncomposition = {composition}\nqmax = {qmax:g}\n"
+           "rmin = 0\nrmax = 10\nrstep = 0.01\n")
+    with open(os.path.join(folder, stem + "_cx.cfg"), "w") as fh:
+        fh.write(cfg)
+    for kind, x, y in (("fq", q, F), ("gr", r, G)):
+        with open(os.path.join(folder, f"{stem}_cx.{kind}"), "w") as fh:
+            fh.write(cfg + "\n#### start data\n#S 1\n#L x y\n")
+            fh.write("\n".join(f"{a:.10g} {b:.10g}" for a, b in zip(x, y)) + "\n")
+    return stem + "_cx.gr"
+
+
+@unittest.skipUnless(cu.HAS_XRAYLIB, "xraylib not installed")
+class TestInternalStandard(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        d = self.d = self.tmp.name
+        self.ref = _write_pair_cx(d, "SPMA_GDMA_1_H_dry_avg", H, 1.0)
+        self.cs = _write_pair_cx(d, "SPMA_GDMA_1_Cs_dry_avg", CS, 0.7)
+        self.n117 = _write_pair_cx(d, "N117_H_dry_avg", "C20.116F39.232O5S1H1", 1.3, qmax=18)
+        self.neg = _write_pair_cx(d, "SPMA_GDMA_1_La_dry_avg", "C25.994H38.627O13.633S1La0.333",
+                                  -1.0)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _area(self, c, win=g.BOND_AREA_WINDOW):
+        sel = (c["r"] >= win[0]) & (c["r"] <= win[1])
+        return float(np.trapezoid(c["y"][sel] - c["offset"], c["r"][sel]))
+
+    def test_areas_equal_reference(self):
+        for win in (g.BOND_AREA_WINDOW, (1.35, 1.65)):
+            with self.subTest(window=win):
+                curves, warn = g.prepare_curves(self.d, [self.ref, self.cs, self.n117],
+                                                weight_ref=self.ref, area_standard=True,
+                                                area_window=win, normalize=True, offset=0.5)
+                self.assertEqual(warn, [])
+                by = {c["name"]: c for c in curves}
+                self.assertAlmostEqual(by[self.ref]["s"], 1.0, places=12)
+                a_ref = self._area(by[self.ref], win)
+                for c in curves:
+                    self.assertAlmostEqual(self._area(c, win), a_ref, delta=1e-9 * abs(a_ref))
+                    self.assertAlmostEqual(c["s"], c["ref_area"] / c["area"], places=12)
+                    self.assertAlmostEqual(c["scale"], 1 / c["s"], places=12)
+                self.assertEqual(by[self.n117]["qmax"], 18.0)
+                self.assertTrue(by[self.cs]["legend"].endswith(f"×{by[self.cs]['s']:.3f}"))
+
+    def test_skips_and_errors(self):
+        with open(os.path.join(self.d, "plain.gr"), "w") as fh:
+            fh.write("1 2\n2 3\n")
+        curves, warn = g.prepare_curves(self.d, [self.ref, self.neg, "plain.gr"],
+                                        weight_ref=self.ref, area_standard=True)
+        self.assertEqual([c["name"] for c in curves], [self.ref])
+        self.assertTrue(any("≤ 0" in w for w in warn))
+        self.assertTrue(any("not an explicit-Compton" in w for w in warn))
+        with self.assertRaises(g.GrCompareError):
+            g.prepare_curves(self.d, [self.ref], area_standard=True)          # no weighting
+        with self.assertRaises(g.GrCompareError):
+            g.prepare_curves(self.d, [self.ref], weight_ref=self.ref, area_standard=True,
+                             area_window=(1.7, 1.3))
+
+    def test_csv_and_family(self):
+        curves, _ = g.prepare_curves(self.d, [self.ref, self.cs], weight_ref=self.ref,
+                                     area_standard=True)
+        text = g.curves_csv(curves)
+        self.assertIn("internal standard: s (multiplied) = ", text)
+        self.assertIn("at qmax 20", text)
+        self.assertEqual(g.family(self.cs), "SPMA-GDMA")
+        self.assertEqual(g.family(self.n117), "N117")
+        # off: no internal-standard lines, unchanged layout
+        off, _ = g.prepare_curves(self.d, [self.ref, self.cs], weight_ref=self.ref)
+        self.assertNotIn("internal standard", g.curves_csv(off))
+        self.assertTrue(all("s" not in c and "legend" not in c for c in off))

@@ -11,7 +11,7 @@ from dash.exceptions import PreventUpdate
 
 from callbacks._shared import error_figure, register_folder_browse_callback
 from utils.grcompare_utils import (
-    BOND_WINDOW, GrCompareError, build_figure, classify, export, is_cx, list_gr_files,
+    BOND_WINDOW, GrCompareError, build_figure, classify, export, family, is_cx, list_gr_files,
     prepare_curves,
 )
 
@@ -63,20 +63,36 @@ def _weight_ref(weighting, ref, files):
     return ref
 
 
+def _area_window(area_std, a_lo, a_hi):
+    if not _on(area_std):
+        return None
+    try:
+        return float(a_lo), float(a_hi)
+    except (TypeError, ValueError):
+        raise GrCompareError("internal-standard window must be two numbers") from None
+
+
 def _figure_and_curves(folder, files, normalize, lo, hi, offset, rmin, rmax, markers,
-                       weighting=None, ref=None):
-    norm = _on(normalize)
+                       weighting=None, ref=None, area_std=None, a_lo=None, a_hi=None):
+    area_window = _area_window(area_std, a_lo, a_hi)
+    if area_window is not None and not _on(weighting):
+        raise GrCompareError("the internal standard needs per-sulfonate weighting and a "
+                             "reference: tick the weighting box")
+    norm = _on(normalize) and area_window is None
     curves, warnings = prepare_curves(folder, files, normalize=norm, window=(lo, hi),
                                       offset=offset,
-                                      weight_ref=_weight_ref(weighting, ref, files))
+                                      weight_ref=_weight_ref(weighting, ref, files),
+                                      area_standard=area_window is not None,
+                                      **({"area_window": area_window} if area_window else {}))
     try:
         r_range = (float(rmin), float(rmax))
     except (TypeError, ValueError):
         raise GrCompareError("r range must be two numbers")
     if not r_range[0] < r_range[1]:
         raise GrCompareError(f"r range needs min < max (got {r_range[0]:g}–{r_range[1]:g} Å)")
-    fig = build_figure(curves, normalize=norm, window=(float(lo), float(hi)), r_range=r_range,
-                       markers=_on(markers), uirevision=folder)
+    fig = build_figure(curves, normalize=norm,
+                       window=(float(lo), float(hi)), r_range=r_range,
+                       markers=_on(markers), uirevision=folder, area_window=area_window)
     return fig, curves, warnings, r_range
 
 
@@ -93,35 +109,64 @@ def _figure_and_curves(folder, files, normalize, lo, hi, offset, rmin, rmax, mar
     Input("grc-markers", "value"),
     Input("grc-weighting", "value"),
     Input("grc-weight-ref", "value"),
+    Input("grc-area-std", "value"),
+    Input("grc-area-lo", "value"),
+    Input("grc-area-hi", "value"),
     State("grc-folder-store", "data"),
 )
-def update_plot(files, normalize, lo, hi, offset, rmin, rmax, markers, weighting, ref, folder):
+def update_plot(files, normalize, lo, hi, offset, rmin, rmax, markers, weighting, ref,
+                area_std, a_lo, a_hi, folder):
     if not folder or not files:
         return _blank("Load a folder and choose .gr files"), ""
     try:
         fig, curves, warnings, _r = _figure_and_curves(folder, files, normalize, lo, hi,
                                                        offset, rmin, rmax, markers,
-                                                       weighting, ref)
+                                                       weighting, ref, area_std, a_lo, a_hi)
     except GrCompareError as exc:
         return error_figure(str(exc)), f"✘ {exc}"
+    area = _on(area_std)
     status = f"✔ {len(curves)} curve(s)"
-    if _on(normalize):
+    if _on(normalize) and not area:
         status += f", each divided by its maximum in {float(lo):g}–{float(hi):g} Å"
     if _on(weighting):
         status += f", each F(Q) weighted by N⟨f⟩²/N⟨f⟩² of {ref}"
+        if area:
+            status += "\n" + _internal_standard(curves, ref, float(a_lo), float(a_hi),
+                                                 _on(normalize))
         status += "\n" + _bond_peaks(curves, ref)
     if warnings:
         status += "\n⚠ skipped: " + "; ".join(warnings)
     return fig, status
 
 
+def _internal_standard(curves, ref, a_lo, a_hi, normalize_ticked):
+    """Status lines for the internal standard: s per curve, qmax, family warning."""
+    ref_c = next((c for c in curves if c["name"] == ref), None)
+    ref_label = ref_c["label"] if ref_c else ref
+    a_ref = curves[0]["ref_area"] if curves else float("nan")
+    qmaxes = sorted({c["qmax"] for c in curves if c.get("qmax") is not None})
+    q_txt = (f"{qmaxes[0]:g} Å⁻¹" if len(qmaxes) == 1 else
+             ", ".join(f"{c['label']} {c['qmax']:g}" for c in curves) if qmaxes else "unknown")
+    lines = [f"Internal standard: each weighted G × s so its area in {a_lo:g}–{a_hi:g} Å equals "
+             f"{ref_label}'s (A_ref = {a_ref:.4g}); s computed at the files' qmax ({q_txt}): "
+             + "; ".join(f"{c['label']} s = {c['s']:.3f}" for c in curves)]
+    if normalize_ticked:
+        lines.append("(max-normalization is off while the internal standard is on)")
+    fams = sorted({family(c["name"]) for c in curves} | {family(ref)})
+    if len(fams) > 1:
+        lines.append(f"⚠ mixed membrane families ({', '.join(fams)}): the internal standard "
+                     "assumes the same backbone as the reference")
+    return "\n".join(lines)
+
+
 def _bond_peaks(curves, ref):
-    """Bond-peak height (max G in BOND_WINDOW) and its ratio to the reference."""
+    """Bond-peak height (max G in BOND_WINDOW, after any internal-standard s) and its ratio to the reference."""
     lo, hi = BOND_WINDOW
     peaks = {}
     for c in curves:
         sel = (c["r"] >= lo) & (c["r"] <= hi)
-        peaks[c["name"]] = float(c["G"][sel].max()) if sel.any() else float("nan")
+        g = c["G"] * c.get("s", 1.0)
+        peaks[c["name"]] = float(g[sel].max()) if sel.any() else float("nan")
     p_ref = peaks.get(ref)
     parts = [f"{c['label']} {peaks[c['name']]:.3f}"
              + (f" ({peaks[c['name']] / p_ref:.3f}× ref)" if p_ref else "") for c in curves]
@@ -157,6 +202,9 @@ def weight_ref_options(files, current):
     State("grc-markers", "value"),
     State("grc-weighting", "value"),
     State("grc-weight-ref", "value"),
+    State("grc-area-std", "value"),
+    State("grc-area-lo", "value"),
+    State("grc-area-hi", "value"),
     State("grc-folder-store", "data"),
     State("grc-output-folder", "value"),
     State("grc-output-stem", "value"),
@@ -165,7 +213,7 @@ def weight_ref_options(files, current):
     prevent_initial_call=True,
 )
 def export_plot(n_clicks, files, normalize, lo, hi, offset, rmin, rmax, markers, weighting,
-                ref, folder, out_folder, stem, formats, overwrite):
+                ref, area_std, a_lo, a_hi, folder, out_folder, stem, formats, overwrite):
     if not n_clicks:
         raise PreventUpdate
     if not folder or not files:
@@ -175,7 +223,7 @@ def export_plot(n_clicks, files, normalize, lo, hi, offset, rmin, rmax, markers,
     try:
         fig, curves, _w, r_range = _figure_and_curves(folder, files, normalize, lo, hi,
                                                       offset, rmin, rmax, markers,
-                                                      weighting, ref)
+                                                      weighting, ref, area_std, a_lo, a_hi)
         if not curves:
             return "✘ Nothing to export (every file was skipped)."
         written, skipped = export(fig, curves, out_folder, stem, formats,

@@ -15,7 +15,8 @@ from utils.compton_utils import (
 )
 from utils.explicit_pdf_utils import DEFAULT_DENSITY, DEFAULT_THICKNESS_MM
 from utils.grcompare_utils import (
-    MARKERS as GRC_MARKERS, NORM_WINDOW as GRC_NORM_WINDOW, R_RANGE as GRC_R_RANGE,
+    BOND_AREA_WINDOW as GRC_AREA_WINDOW, MARKERS as GRC_MARKERS, NORM_WINDOW as GRC_NORM_WINDOW,
+    R_RANGE as GRC_R_RANGE,
 )
 
 _SECTION_STYLE = {
@@ -248,6 +249,16 @@ def _gr_compare_panel():
                               dcc.Dropdown(id="grc-weight-ref", placeholder="a selected _cx file",
                                            style={"flex": "1", "fontSize": "0.85rem"})],
                              style=row),
+                    dcc.Checklist(id="grc-area-std",
+                                  options=[{"label": " Internal standard: scale each weighted "
+                                                     "G to the reference's bond-peak area",
+                                            "value": "on"}],
+                                  value=[], inputStyle={"marginRight": "4px"},
+                                  style={"fontSize": "0.9rem", "marginBottom": "4px"}),
+                    html.Div([html.Span("Area window (Å)", style=small),
+                              _num("grc-area-lo", GRC_AREA_WINDOW[0]),
+                              html.Span("–", style={"margin": "0 4px"}),
+                              _num("grc-area-hi", GRC_AREA_WINDOW[1])], style=row),
                     dcc.Checklist(id="grc-markers",
                                   options=[{"label": f" Markers at {marker_txt} Å", "value": "on"}],
                                   value=["on"], inputStyle={"marginRight": "4px"},

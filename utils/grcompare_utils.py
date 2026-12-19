@@ -18,6 +18,7 @@ import plotly.graph_objects as go
 
 NORM_WINDOW = (1.30, 1.60)
 BOND_WINDOW = (1.35, 1.60)   # bond-peak height = max G(r) here (validation readouts)
+BOND_AREA_WINDOW = (1.30, 1.70)   # internal standard: bond-peak area of the weighted G(r)
 R_RANGE = (0.0, 8.0)
 MARKERS = (2.0, 2.5, 2.8, 3.1, 3.7, 3.85, 4.8)
 
@@ -131,6 +132,24 @@ def weighted_cx_gr(folder: str, name: str, ref_composition: str):
     return r, G, comp
 
 
+def cx_qmax(folder: str, name: str) -> float | None:
+    path = os.path.join(folder, os.path.splitext(name)[0] + ".cfg")
+    try:
+        return float(read_cfg(path).get("qmax")) if os.path.isfile(path) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def family(name: str) -> str:
+    """Membrane family for the internal-standard check: 'N117', 'SPMA-GDMA' or the formulation."""
+    form = classify(name)["formulation"] or ""
+    if form == "N117":
+        return "N117"
+    if form.startswith("SPMA_GDMA"):
+        return "SPMA-GDMA"
+    return form or "unknown"
+
+
 def cx_composition(folder: str, name: str) -> str | None:
     path = os.path.join(folder, os.path.splitext(name)[0] + ".cfg")
     return read_cfg(path).get("composition") if os.path.isfile(path) else None
@@ -205,8 +224,15 @@ def _window_max(r, g, window):
     return float(np.max(g[sel]))
 
 
+def _window_area(r, g, window):
+    sel = (r >= window[0]) & (r <= window[1])
+    if sel.sum() < 2:
+        raise GrCompareError(f"no r points in {window[0]:g}–{window[1]:g} Å")
+    return float(np.trapezoid(g[sel], r[sel]))
+
+
 def prepare_curves(folder, names, *, normalize=True, window=NORM_WINDOW, offset=0.0,
-                   weight_ref=None):
+                   weight_ref=None, area_standard=False, area_window=BOND_AREA_WINDOW):
     """
     [{"name", "label", "r", "y", "scale"}] in the given order, plus a list of
     warnings for files that were skipped. y = G/scale + i·offset, where scale
@@ -215,6 +241,12 @@ def prepare_curves(folder, names, *, normalize=True, window=NORM_WINDOW, offset=
     weight_ref: a _cx file name. Every _cx file's G(r) is then recomputed from
     F(Q)·N<f>²/N<f>²_ref (per-sulfonate electron weighting); non-_cx files are
     skipped with a warning.
+
+    area_standard (needs weight_ref): internal standard. Each weighted G is
+    multiplied by s = A_ref/A, A its trapezoid area in area_window and A_ref the
+    reference's, so every bond-peak area equals the reference's. It replaces
+    max-normalization (normalize is ignored); scale = 1/s, and each curve also
+    gets "s", "area", "ref_area", "qmax" (from its _cx.cfg) and a legend "×s".
     """
     try:
         lo, hi = float(window[0]), float(window[1])
@@ -229,6 +261,22 @@ def prepare_curves(folder, names, *, normalize=True, window=NORM_WINDOW, offset=
         ref_comp = cx_composition(folder, weight_ref)
         if not ref_comp:
             raise GrCompareError(f"weighting reference {weight_ref} has no _cx .cfg composition")
+    ref_area = None
+    if area_standard:
+        if not weight_ref:
+            raise GrCompareError("the internal standard needs per-sulfonate weighting and a "
+                                 "reference")
+        try:
+            a_lo, a_hi = float(area_window[0]), float(area_window[1])
+        except (TypeError, ValueError):
+            raise GrCompareError("internal-standard window must be two numbers")
+        if not a_lo < a_hi:
+            raise GrCompareError(f"internal-standard window needs lo < hi (got {a_lo:g}–{a_hi:g} Å)")
+        r_ref, g_ref, _c = weighted_cx_gr(folder, weight_ref, ref_comp)
+        ref_area = _window_area(r_ref, g_ref, (a_lo, a_hi))
+        if ref_area <= 0:
+            raise GrCompareError(f"reference area in {a_lo:g}–{a_hi:g} Å is {ref_area:.3g} (≤ 0)")
+        normalize = False
     for name in names:
         try:
             if ref_comp is not None:
@@ -240,20 +288,33 @@ def prepare_curves(folder, names, *, normalize=True, window=NORM_WINDOW, offset=
             scale = _window_max(r, g, (lo, hi)) if normalize else 1.0
             if normalize and scale <= 0:
                 raise GrCompareError(f"maximum in {lo:g}–{hi:g} Å is {scale:.3g} (≤ 0); can't normalize")
+            extra = {}
+            if area_standard:
+                area = _window_area(r, g, (a_lo, a_hi))
+                if area <= 0:
+                    raise GrCompareError(f"area in {a_lo:g}–{a_hi:g} Å is {area:.3g} (≤ 0); "
+                                         "can't scale to the reference")
+                s = ref_area / area
+                scale = 1.0 / s
+                extra = {"s": s, "area": area, "ref_area": ref_area,
+                         "qmax": cx_qmax(folder, name), "legend": f"{label(name)} ×{s:.3f}"}
         except (GrCompareError, OSError) as exc:
             warnings.append(f"{name}: {exc}")
             continue
         i = len(curves)
         curves.append({"name": name, "label": label(name), "r": r, "G": g, "scale": scale,
-                       "y": g / scale + i * offset, "offset": i * offset})
+                       "y": g / scale + i * offset, "offset": i * offset, **extra})
     return curves, warnings
 
 
 def build_figure(curves, *, normalize=True, window=NORM_WINDOW, r_range=R_RANGE,
-                 markers=True, uirevision="grcompare"):
+                 markers=True, uirevision="grcompare", area_window=None):
     st = styles([c["name"] for c in curves])
     fig = go.Figure()
-    if normalize:
+    if area_window is not None:
+        fig.add_vrect(x0=area_window[0], x1=area_window[1], fillcolor="#adb5bd", opacity=0.15,
+                      line_width=0)
+    elif normalize:
         fig.add_vrect(x0=window[0], x1=window[1], fillcolor="#adb5bd", opacity=0.15,
                       line_width=0)
     if markers:
@@ -270,13 +331,15 @@ def build_figure(curves, *, normalize=True, window=NORM_WINDOW, r_range=R_RANGE,
         s = st[c["name"]]
         # Plot only the r range, so autoscale / double-click returns to it, not to r_max.
         sel = (c["r"] >= lo) & (c["r"] <= hi)
-        fig.add_scatter(x=c["r"][sel], y=c["y"][sel], mode="lines", name=c["label"],
+        fig.add_scatter(x=c["r"][sel], y=c["y"][sel], mode="lines", name=c.get("legend", c["label"]),
                         line=dict(color=s["color"], dash=s["dash"], width=1.5))
     fig.update_layout(
         # Own uirevision: zoom is kept while browsing curves, but a new r range resets it.
         xaxis=dict(title="r (Å)", range=list(r_range), uirevision=f"{lo:g}-{hi:g}"),
         yaxis_uirevision=f"{lo:g}-{hi:g}",
-        yaxis_title=("G(r) / max in %g–%g Å" % tuple(window)) if normalize else "G(r) (Å⁻²)",
+        yaxis_title=(("G(r) × s (area in %g–%g Å = reference's)" % tuple(area_window))
+                     if area_window is not None else
+                     ("G(r) / max in %g–%g Å" % tuple(window)) if normalize else "G(r) (Å⁻²)"),
         template="plotly_white", margin=dict(l=70, r=20, t=30, b=50), uirevision=uirevision,
         legend=dict(font=dict(size=10), bgcolor="rgba(255,255,255,0.7)"),
     )
@@ -303,6 +366,10 @@ def curves_csv(curves, r_range=None) -> str:
     buf.write("# G(r) comparison exported by XraySA\n")
     for c in curves:
         buf.write(f"# {c['label']}: scale (divided by) = {c['scale']:.6g}, offset = {c['offset']:g}\n")
+        if "s" in c:
+            qm = f", at qmax {c['qmax']:g} 1/A" if c.get("qmax") else ""
+            buf.write(f"#   internal standard: s (multiplied) = {c['s']:.6g}, bond-peak area "
+                      f"before = {c['area']:.6g}, reference area = {c['ref_area']:.6g}{qm}\n")
     if same:
         buf.write("r_A," + ",".join(c["label"] for c in curves) + "\n")
         r0 = cut_curves[0][1]
