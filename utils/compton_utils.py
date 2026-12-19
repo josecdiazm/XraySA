@@ -253,6 +253,23 @@ def cfg_lines(*, energy_keV: float, n: int, sensor: str | None = None, thickness
     ]
 
 
+def formula_f_squared(q, formula: str) -> np.ndarray:
+    """
+    N<f>^2(Q) = (sum_j n_j f_j(Q))^2 / N for the formula as written (N = sum n_j):
+    the coherent weight of one formula unit (one sulfonate when S1). Its ratio
+    between two samples puts their Faber-Ziman G(r) on a per-formula-unit scale.
+    """
+    _need_xraylib()
+    q = np.atleast_1d(np.asarray(q, dtype=float))
+    s = q / (4 * np.pi)
+    counts = parse_composition(formula)
+    f_sum = np.zeros_like(q)
+    for el, n in counts.items():
+        z = xraylib.SymbolToAtomicNumber(el)
+        f_sum += n * np.array([xraylib.FF_Rayl(z, float(si)) for si in s])
+    return f_sum ** 2 / sum(counts.values())
+
+
 def k_factor(q, formula: str, energy_keV: float = DEFAULT_ENERGY_KEV, *,
              n: int = 2, eta: float = 1.0) -> np.ndarray:
     """k(Q) = <f^2> / (<f^2> + C): the coherent share of the total per-atom scattering."""

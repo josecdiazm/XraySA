@@ -11,7 +11,8 @@ from dash.exceptions import PreventUpdate
 
 from callbacks._shared import error_figure, register_folder_browse_callback
 from utils.grcompare_utils import (
-    GrCompareError, build_figure, export, list_gr_files, prepare_curves,
+    BOND_WINDOW, GrCompareError, build_figure, classify, export, is_cx, list_gr_files,
+    prepare_curves,
 )
 
 for _id in ("grc-folder", "grc-output-folder"):
@@ -54,10 +55,20 @@ def load_folder(n_clicks, folder, out_folder):
     return folder, names, [], f"✔ {len(names)} .gr file(s)", out_folder or folder
 
 
-def _figure_and_curves(folder, files, normalize, lo, hi, offset, rmin, rmax, markers):
+def _weight_ref(weighting, ref, files):
+    if not _on(weighting):
+        return None
+    if not ref or ref not in (files or []):
+        raise GrCompareError("choose a weighting reference among the selected _cx files")
+    return ref
+
+
+def _figure_and_curves(folder, files, normalize, lo, hi, offset, rmin, rmax, markers,
+                       weighting=None, ref=None):
     norm = _on(normalize)
     curves, warnings = prepare_curves(folder, files, normalize=norm, window=(lo, hi),
-                                      offset=offset)
+                                      offset=offset,
+                                      weight_ref=_weight_ref(weighting, ref, files))
     try:
         r_range = (float(rmin), float(rmax))
     except (TypeError, ValueError):
@@ -80,22 +91,57 @@ def _figure_and_curves(folder, files, normalize, lo, hi, offset, rmin, rmax, mar
     Input("grc-rmin", "value"),
     Input("grc-rmax", "value"),
     Input("grc-markers", "value"),
+    Input("grc-weighting", "value"),
+    Input("grc-weight-ref", "value"),
     State("grc-folder-store", "data"),
 )
-def update_plot(files, normalize, lo, hi, offset, rmin, rmax, markers, folder):
+def update_plot(files, normalize, lo, hi, offset, rmin, rmax, markers, weighting, ref, folder):
     if not folder or not files:
         return _blank("Load a folder and choose .gr files"), ""
     try:
         fig, curves, warnings, _r = _figure_and_curves(folder, files, normalize, lo, hi,
-                                                       offset, rmin, rmax, markers)
+                                                       offset, rmin, rmax, markers,
+                                                       weighting, ref)
     except GrCompareError as exc:
         return error_figure(str(exc)), f"✘ {exc}"
     status = f"✔ {len(curves)} curve(s)"
     if _on(normalize):
         status += f", each divided by its maximum in {float(lo):g}–{float(hi):g} Å"
+    if _on(weighting):
+        status += f", each F(Q) weighted by N⟨f⟩²/N⟨f⟩² of {ref}"
+        status += "\n" + _bond_peaks(curves, ref)
     if warnings:
         status += "\n⚠ skipped: " + "; ".join(warnings)
     return fig, status
+
+
+def _bond_peaks(curves, ref):
+    """Bond-peak height (max G in BOND_WINDOW) and its ratio to the reference."""
+    lo, hi = BOND_WINDOW
+    peaks = {}
+    for c in curves:
+        sel = (c["r"] >= lo) & (c["r"] <= hi)
+        peaks[c["name"]] = float(c["G"][sel].max()) if sel.any() else float("nan")
+    p_ref = peaks.get(ref)
+    parts = [f"{c['label']} {peaks[c['name']]:.3f}"
+             + (f" ({peaks[c['name']] / p_ref:.3f}× ref)" if p_ref else "") for c in curves]
+    return f"Bond peak, max G in {lo:g}–{hi:g} Å: " + "; ".join(parts)
+
+
+@callback(
+    Output("grc-weight-ref", "options"),
+    Output("grc-weight-ref", "value"),
+    Input("grc-files", "value"),
+    State("grc-weight-ref", "value"),
+)
+def weight_ref_options(files, current):
+    """Reference choices: the selected _cx files; default the H form, else the first."""
+    cx = [f for f in (files or []) if is_cx(f)]
+    if current in cx:
+        value = current
+    else:
+        value = next((f for f in cx if classify(f)["ion"] == "H"), cx[0] if cx else None)
+    return [{"label": f, "value": f} for f in cx], value
 
 
 @callback(
@@ -109,6 +155,8 @@ def update_plot(files, normalize, lo, hi, offset, rmin, rmax, markers, folder):
     State("grc-rmin", "value"),
     State("grc-rmax", "value"),
     State("grc-markers", "value"),
+    State("grc-weighting", "value"),
+    State("grc-weight-ref", "value"),
     State("grc-folder-store", "data"),
     State("grc-output-folder", "value"),
     State("grc-output-stem", "value"),
@@ -116,8 +164,8 @@ def update_plot(files, normalize, lo, hi, offset, rmin, rmax, markers, folder):
     State("grc-overwrite", "value"),
     prevent_initial_call=True,
 )
-def export_plot(n_clicks, files, normalize, lo, hi, offset, rmin, rmax, markers, folder,
-                out_folder, stem, formats, overwrite):
+def export_plot(n_clicks, files, normalize, lo, hi, offset, rmin, rmax, markers, weighting,
+                ref, folder, out_folder, stem, formats, overwrite):
     if not n_clicks:
         raise PreventUpdate
     if not folder or not files:
@@ -126,7 +174,8 @@ def export_plot(n_clicks, files, normalize, lo, hi, offset, rmin, rmax, markers,
         return "✘ Tick at least one format."
     try:
         fig, curves, _w, r_range = _figure_and_curves(folder, files, normalize, lo, hi,
-                                                      offset, rmin, rmax, markers)
+                                                      offset, rmin, rmax, markers,
+                                                      weighting, ref)
         if not curves:
             return "✘ Nothing to export (every file was skipped)."
         written, skipped = export(fig, curves, out_folder, stem, formats,
