@@ -48,6 +48,14 @@ pip install --find-links=/path/to/pdfgetx-wheels diffpy_pdfgetx
 
 Without it, the tab shows these instructions and the rest of the app works as usual.
 
+**Optional: Explicit Compton mode.** The PDF Reduction tab's Explicit Compton mode needs xraylib:
+
+```bash
+pip install xraylib
+```
+
+It is optional and not in `requirements.txt`; without it the app runs normally and the mode shows a one-line note. The PDF tab itself still requires diffpy.pdfgetx as described above (licensed separately, not included).
+
 Notes for Windows:
 - If `Activate.ps1` fails because script execution is disabled, run
   `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass` once, then
