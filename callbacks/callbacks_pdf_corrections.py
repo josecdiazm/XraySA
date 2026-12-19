@@ -1,15 +1,18 @@
 """
 Dash callbacks for the Corrections card of the PDF Reduction tab: Compton
-diagnostics (k(Q), Compton share at qmax) and what the .chi headers and
-beamline metadata say about the sample and background. Read-only: nothing
-here changes the PDFgetX3 reduction or the saved files.
+diagnostics (k(Q), Compton share at qmax), what the .chi headers and
+beamline metadata say about the sample and background, and the settings of
+the Explicit Compton mode. In PDFgetX3 mode nothing here changes the
+reduction or the saved files.
 
-The α·(⟨f²⟩ + C) overlay on the I(Q) plot is drawn by update_reduction in
-callbacks_pdf.py, through compton_overlay() below.
+update_reduction and save_reduction in callbacks_pdf.py draw the α·(⟨f²⟩ + C)
+overlay through compton_overlay() and run the explicit mode through
+run_explicit() below.
 """
 
 from __future__ import annotations
 
+import io
 import os
 
 import numpy as np
@@ -20,6 +23,7 @@ from dash.exceptions import PreventUpdate
 from callbacks._shared import register_folder_browse_callback
 from utils import chi_meta_utils as cm
 from utils import compton_utils as cu
+from utils import explicit_pdf_utils as ep
 from utils.pdf_utils import HAS_PDFGETX
 
 _K_COLOR = "#6f42c1"
@@ -82,6 +86,61 @@ def compton_overlay(fig, q_data, iq, *, dataformat, composition, energy, n, sens
     x_hi = hi * 10.0 if dataformat == "Qnm" else hi
     fig.add_vrect(x0=x_lo, x1=x_hi, fillcolor="#d62728", opacity=0.06, line_width=0)
     return f"α = {alpha:.4g} (fit over Q {lo:g}–{hi:g} Å⁻¹){flat_txt}"
+
+
+def load_xy(text: str):
+    """(x, y) from an uploaded .chi text: '#' header lines, then 2+ columns."""
+    data = np.loadtxt(io.StringIO(text), comments="#", usecols=(0, 1))
+    return data[:, 0], data[:, 1]
+
+
+def explicit_polarization(sample, opted_in) -> bool:
+    """Apply ½(1+cos²2θ) here only on opt-in AND when integration applied none."""
+    if not (_on(opted_in) and sample):
+        return False
+    return not cm.polarization(cm.parse_header(sample["text"]))["applied"]
+
+
+def run_explicit(sample, background, composition, dataformat, params, cx) -> dict:
+    """
+    The Explicit Compton reduction for the tab's current state. params are
+    the Parameters fields (qmin, qmax, qmaxinst, rpoly, rmin, rmax, rstep,
+    bgscale); cx holds the Corrections card's settings. Exposure
+    normalization is used when the metadata folder gives both exposures.
+    Returns explicit_reduce's result plus "integration" for the cfg.
+    """
+    if not (composition or "").strip():
+        raise cu.ComptonError("enter a composition")
+    q, Is = load_xy(sample["text"])
+    q = _q_to_A(q, dataformat)
+    Ib = None
+    if background:
+        qb, yb = load_xy(background["text"])
+        Ib = np.interp(q, _q_to_A(qb, dataformat), yb)
+    exp_s = exp_b = None
+    if cx.get("meta_folder"):
+        hs = cm.parse_header(sample["text"])
+        exp_s = cm.exposures(cm.sources_or_self(hs, sample["name"]), cx["meta_folder"])["norm"]
+        if background:
+            hb = cm.parse_header(background["text"])
+            exp_b = cm.exposures(cm.sources_or_self(hb, background["name"]),
+                                 cx["meta_folder"])["norm"]
+    res = ep.explicit_reduce(
+        q, Is, composition.strip(), I_bg=Ib,
+        energy_keV=float(cx["energy"]), n=int(cx.get("n") or 2),
+        sensor=cx.get("sensor"), sensor_mm=cx.get("mm"), threshold_eV=cx.get("threshold"),
+        density=float(cx["density"]), thickness_mm=float(cx["thickness"]),
+        bgscale=None if _on(cx.get("bg_t")) else float(params["bgscale"]),
+        fit_lo=float(cx["fit_lo"]),
+        qmin=float(params["qmin"]), qmax=float(params["qmax"]),
+        qmaxinst=float(params["qmaxinst"]), rpoly=params.get("rpoly"),
+        rmin=float(params["rmin"]), rmax=float(params["rmax"]), rstep=float(params["rstep"]),
+        exposure_sample=exp_s, exposure_bg=exp_b,
+        apply_polarization=explicit_polarization(sample, cx.get("pol")),
+        flat_term=_on(cx.get("flat")))
+    pol = cm.polarization(cm.parse_header(sample["text"]))
+    res["integration"] = {"polarization_factor": pol["factor"]}
+    return res
 
 
 def _k_figure(q, k, qmax, uirev):
@@ -258,3 +317,70 @@ if HAS_PDFGETX:
                 html.Div(x, style={"fontWeight": 400, "fontSize": "0.85rem"}) for x in notes])
         uirev = (sample or {}).get("name", "k")
         return _k_figure(q, t["k"], qmax, uirev), readout, diag
+
+
+if HAS_PDFGETX:
+
+    @callback(
+        Output("pdf-cx-explicit-box", "style"),
+        Input("pdf-cx-mode", "value"),
+    )
+    def toggle_explicit_box(mode):
+        return {} if mode == "explicit" and cu.HAS_XRAYLIB else {"display": "none"}
+
+    @callback(
+        Output("pdf-cx-trans", "children"),
+        Input("pdf-composition", "value"),
+        Input("pdf-cx-energy", "value"),
+        Input("pdf-cx-density", "value"),
+        Input("pdf-cx-thickness", "value"),
+    )
+    def transmission_readout(composition, energy, density, thickness):
+        if not cu.HAS_XRAYLIB or not (composition or "").strip():
+            return ""
+        try:
+            tr = ep.transmission(composition.strip(), float(energy), float(density),
+                                 float(thickness))
+        except (cu.ComptonError, TypeError, ValueError) as exc:
+            return f"✘ {exc}"
+        return (f"μ/ρ = {tr['mu_rho']:.4g} cm²/g, μt = {tr['mu_t']:.4g}, "
+                f"T = {tr['T']:.4f}")
+
+    @callback(
+        Output("pdf-cx-pol", "options"),
+        Output("pdf-cx-pol", "value"),
+        Output("pdf-cx-pol-note", "children"),
+        Input("pdf-sample-store", "data"),
+    )
+    def polarization_option(sample):
+        label = " Apply polarization ½(1 + cos²2θ) here"
+        if not sample:
+            return ([{"label": label, "value": "on", "disabled": True}], [],
+                    "Load a sample to check its header.")
+        pol = cm.polarization(cm.parse_header(sample["text"]))
+        if pol["applied"]:
+            return ([{"label": label, "value": "on", "disabled": True}], [],
+                    f"Integration applied polarization {pol['factor']:g}: never re-applied.")
+        return ([{"label": label, "value": "on", "disabled": False}], [],
+                pol["message"] + f". Opt in to correct here: for the beamline's "
+                f"{cm.POLARIZATION_DEFAULT:g} over a full azimuthal average the factor drops "
+                "out and the correction is ½(1 + cos²2θ).")
+
+    @callback(
+        Output("pdf-rpoly-porder", "children"),
+        Input("pdf-sample-store", "data"),
+        Input("pdf-dataformat", "value"),
+        Input("pdf-rpoly", "value"),
+        Input("pdf-qmin", "value"),
+        Input("pdf-qmaxinst", "value"),
+    )
+    def porder_readout(sample, dataformat, rpoly, qmin, qmaxinst):
+        if not sample or rpoly in (None, "") or float(rpoly) <= 0:
+            return ""
+        try:
+            q = _q_to_A(load_xy(sample["text"])[0], dataformat)
+            grid = ep.regular_grid(q, float(qmin), min(float(qmaxinst), float(q[-1])))
+        except (ValueError, TypeError, cu.ComptonError):
+            return ""
+        return (f"porder = {ep.rpoly_porder(grid, float(rpoly)):.3f} "
+                f"(rpoly·(Q range qmin–qmaxinst)/π; both modes)")

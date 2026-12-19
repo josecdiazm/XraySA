@@ -13,6 +13,7 @@ from utils.pdf_utils import DATAFORMATS, DEFAULTS, HAS_PDFGETX, PDFGETX_VERSION
 from utils.compton_utils import (
     DEFAULT_ENERGY_KEV, DETECTOR_PRESETS, HAS_XRAYLIB, SENSORS, XRAYLIB_NOTE,
 )
+from utils.explicit_pdf_utils import DEFAULT_DENSITY, DEFAULT_THICKNESS_MM
 from utils.grcompare_utils import (
     MARKERS as GRC_MARKERS, NORM_WINDOW as GRC_NORM_WINDOW, R_RANGE as GRC_R_RANGE,
 )
@@ -95,9 +96,10 @@ CX_FIT_FROM = 12.0      # default start of the high-Q window for the alpha fit (
 
 def _corrections_section():
     """
-    Compton diagnostics (read-only: changes no output). Every component is
-    always in the layout so the callbacks stay wired; without xraylib the
-    Compton part is hidden behind a one-line note.
+    Mode selector, Compton diagnostics and the explicit-Compton settings. In
+    "PDFgetX3 ad hoc" mode (the default) nothing here changes the reduction or
+    the saved files. Every component is always in the layout so the callbacks
+    stay wired; without xraylib the card shows only a one-line note.
     """
     small = {"fontSize": "0.85rem", "marginRight": "6px"}
     row = {"display": "flex", "alignItems": "center", "marginBottom": "6px"}
@@ -107,9 +109,40 @@ def _corrections_section():
         html.Div(XRAYLIB_NOTE, style={**_HINT_STYLE, "color": "#b02a37"})
         if not HAS_XRAYLIB else None,
         html.Div([
-            html.Div("Compton diagnostics from xraylib tables (read-only: the reduction "
-                     "and saved files are unchanged).", style={**_HINT_STYLE, "marginTop": 0,
-                                                               "marginBottom": "8px"}),
+            html.Div([html.Span("Mode", style=small),
+                      dcc.RadioItems(id="pdf-cx-mode", value="pdfgetx3", inline=True,
+                                     options=[{"label": " PDFgetX3 ad hoc", "value": "pdfgetx3"},
+                                              {"label": " Explicit Compton", "value": "explicit"}],
+                                     inputStyle={"marginRight": "4px"},
+                                     labelStyle={"marginRight": "14px", "fontSize": "0.9rem"})],
+                     style=row),
+            html.Div("PDFgetX3 ad hoc: the diagnostics below are read-only; the reduction and "
+                     "saved files are PDFgetX3's. Explicit Compton: I(Q) is normalized with "
+                     "xraylib ⟨f²⟩ + C, then the same rpoly correction; Save writes <name>_cx.*.",
+                     style={**_HINT_STYLE, "marginTop": 0, "marginBottom": "8px"}),
+            html.Div([
+                html.Div([html.Span("Sample density (g/cm³)", style=small),
+                          _num("pdf-cx-density", DEFAULT_DENSITY, "70px"),
+                          html.Span("thickness (mm)", style={**small, "marginLeft": "8px"}),
+                          _num("pdf-cx-thickness", DEFAULT_THICKNESS_MM, "70px")], style=row),
+                html.Div(id="pdf-cx-trans", style={"fontSize": "0.85rem", "marginBottom": "4px"}),
+                html.Div("Per sample: set ρ and t for the loaded file (both go into the cfg). "
+                         "Transmission was not measured, so T and A(2θ) come from the "
+                         "composition and this ρ·t.",
+                         style={**_HINT_STYLE, "marginTop": 0, "marginBottom": "6px"}),
+                dcc.Checklist(id="pdf-cx-bg-t",
+                              options=[{"label": " Use bgscale = T (otherwise the bgscale "
+                                                 "parameter)", "value": "on"}],
+                              value=["on"], inputStyle={"marginRight": "4px"},
+                              style={"fontSize": "0.85rem"}),
+                dcc.Checklist(id="pdf-cx-pol",
+                              options=[{"label": " Apply polarization ½(1 + cos²2θ) here",
+                                        "value": "on", "disabled": True}],
+                              value=[], inputStyle={"marginRight": "4px"},
+                              style={"fontSize": "0.85rem"}),
+                html.Div(id="pdf-cx-pol-note", style={**_HINT_STYLE, "marginTop": 0,
+                                                      "marginBottom": "6px"}),
+            ], id="pdf-cx-explicit-box", style={"display": "none"}),
             html.Div([html.Span("Detector preset", style=small),
                       dcc.Dropdown(id="pdf-cx-preset", value=None, placeholder="none",
                                    options=[{"label": k, "value": k} for k in DETECTOR_PRESETS],
@@ -342,6 +375,7 @@ def layout():
                         _section(
                             "🎚️ Parameters",
                             *[_slider_row(*p) for p in SLIDER_PARAMS],
+                            html.Div(id="pdf-rpoly-porder", style={**_HINT_STYLE, "marginTop": 0}),
                             html.Div([_field(k) for k in FIELD_PARAMS],
                                      style={"marginTop": "8px"}),
                             html.Div("Q in Å⁻¹, r in Å. bgscale is used only with a "
@@ -361,8 +395,10 @@ def layout():
                             ], style={"marginTop": "8px"}),
                             html.Div("Writes <name>.iq/.sq/.fq/.gr (pdfgetx3 format) and "
                                      "<name>.cfg with every setting (pdfgetx3 -c <name>.cfg "
-                                     "redoes it next to the .chi files). Existing files "
-                                     "are overwritten.", style=_HINT_STYLE),
+                                     "redoes it next to the .chi files). In Explicit "
+                                     "Compton mode it writes <name>_cx.iq/.sq/.fq/.gr and "
+                                     "<name>_cx.cfg instead. Existing files are overwritten.",
+                                     style=_HINT_STYLE),
                             dbc.Button("Save", id="pdf-save-btn", color="primary",
                                        size="sm", className="mt-2"),
                             html.Div(id="pdf-save-status",

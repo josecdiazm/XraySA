@@ -223,6 +223,29 @@ class TestRpoly(unittest.TestCase):
         P0, _ = ex.rpoly_correction(q, sig, 1.2)
         np.testing.assert_allclose(P - P0, poly, atol=1e-8)   # linear in F: poly removed exactly
 
+    def test_preserves_pair_peak_beyond_rpoly(self):
+        # one Gaussian pair shell at r0 = 2.5 Å (σ = 0.07 Å), plus a slowly varying
+        # error; rpoly 1.2 must remove the error and keep the 2.5 Å peak within 1 %
+        dq = 0.0111180
+        q = np.arange(45, 1980) * dq                     # qmin 0.5 .. qmaxinst 22
+        r0, sig = 2.5, 0.07
+        peak = 2.0 * np.sin(q * r0) * np.exp(-0.5 * (sig * q) ** 2)
+        slow = 0.15 * q - 0.012 * q ** 2 + 2.5e-4 * q ** 3
+        P, _ = ex.rpoly_correction(q, peak + slow, 1.2)
+        keep = q <= 20 + 1e-9
+        r, g_ref = ex.gr_from_fq(q[keep], peak[keep], 0, 10, 0.01)
+        _r, g_cor = ex.gr_from_fq(q[keep], (peak + slow - P)[keep], 0, 10, 0.01)
+        _r, g_raw = ex.gr_from_fq(q[keep], (peak + slow)[keep], 0, 10, 0.01)
+        win = (r >= 2.3) & (r <= 2.7)
+        h_ref, h_cor = g_ref[win].max(), g_cor[win].max()
+        a_ref, a_cor = np.trapezoid(g_ref[win], r[win]), np.trapezoid(g_cor[win], r[win])
+        self.assertAlmostEqual(h_cor / h_ref, 1.0, delta=0.01)
+        self.assertAlmostEqual(a_cor / a_ref, 1.0, delta=0.01)
+        self.assertAlmostEqual(r[win][np.argmax(g_cor[win])], r0, delta=0.011)
+        # and the correction did something: without it the low-r region is badly off
+        low = (r > 0.2) & (r < 1.0)
+        self.assertLess(np.abs(g_cor - g_ref)[low].max(), 0.2 * np.abs(g_raw - g_ref)[low].max())
+
     @unittest.skipUnless(cu.HAS_XRAYLIB, "xraylib not installed")
     def test_reduce_fits_to_qmaxinst_and_truncates(self):
         q = np.arange(30, 2400) * 0.0111180
