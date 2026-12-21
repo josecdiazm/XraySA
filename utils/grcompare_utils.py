@@ -3,8 +3,8 @@ G(r) comparison (PDF Reduction tab, "G(r) comparison" panel).
 
 Overlay several .gr files, each optionally normalized to its own maximum in
 a window (default 1.30–1.60 Å, the polymer C–C/C–O bond peak), with a
-vertical offset between curves. Colour follows the ion named in the file
-name; line dash follows the formulation and the shade follows dry/hydrated.
+vertical offset between curves. Curves are solid lines coloured by the
+order they were selected in (CURVE_COLORS), not by their file names.
 """
 
 from __future__ import annotations
@@ -25,16 +25,12 @@ FIT_RESIDUAL_WARN = 0.10          # flag fits whose rms residual exceeds 10 % of
 R_RANGE = (0.0, 8.0)
 MARKERS = (2.0, 2.5, 2.8, 3.1, 3.7, 3.85, 4.8)
 
-# One colour per ion (Okabe–Ito-like, distinct in print and for colour-blind readers).
-ION_COLORS = {
-    "H": "#000000", "Na": "#E69F00", "K": "#56B4E9", "Cs": "#009E73", "Mg": "#CC79A7",
-    "Ca": "#0072B2", "Ba": "#D55E00", "Al": "#8C564B", "La": "#7B3294",
-}
-OTHER_COLORS = ["#7f7f7f", "#bcbd22", "#17becf", "#aec7e8", "#ff9896"]
-# Fixed line style per formulation, so a formulation looks the same in every plot.
-FORMULATION_DASH = {"SPMA_GDMA_1": "solid", "SPMA_GDMA_3": "dot", "SPMA_GDMA_5": "dash",
-                    "N117": "dashdot"}
-OTHER_DASH = ["longdash", "longdashdot"]   # any other formulation, in turn
+# Ion symbols recognised in file names (classify()); not used for colour.
+IONS = ("H", "Na", "K", "Cs", "Mg", "Ca", "Ba", "Al", "La")
+# Curve colours in selection order: black, the seven Okabe–Ito colours
+# (strongest first, yellow last, as it is faint on white), then grey and brown.
+CURVE_COLORS = ["#000000", "#E69F00", "#56B4E9", "#009E73", "#0072B2", "#D55E00",
+                "#CC79A7", "#7F7F7F", "#8C564B", "#F0E442"]
 
 
 class GrCompareError(ValueError):
@@ -177,7 +173,7 @@ def classify(name: str) -> dict:
     matched inside 'hydrated').
     """
     tokens = label(name).removesuffix(" (cx)").split("_")
-    ion_i = next((i for i, t in enumerate(tokens) if t in ION_COLORS), None)
+    ion_i = next((i for i, t in enumerate(tokens) if t in IONS), None)
     ion = tokens[ion_i] if ion_i is not None else None
     low = [t.lower() for t in tokens]
     state = "hydrated" if "hydrated" in low else "dry" if "dry" in low else None
@@ -187,34 +183,14 @@ def classify(name: str) -> dict:
     return {"ion": ion, "formulation": formulation, "state": state}
 
 
-def _lighten(hex_color: str, amount: float) -> str:
-    h = hex_color.lstrip("#")
-    rgb = [int(h[i:i + 2], 16) for i in (0, 2, 4)]
-    rgb = [round(c + (255 - c) * amount) for c in rgb]
-    return "#" + "".join(f"{c:02x}" for c in rgb)
-
-
 def styles(names: list[str]) -> dict:
     """
-    name -> {"color", "dash"}: colour by ion, lighter if hydrated; dash fixed per
-    formulation (FORMULATION_DASH), other formulations (or none) taking
-    longdash, then longdashdot, in name order.
+    name -> {"color", "dash"}: solid lines, coloured by position in the list
+    (the selection order), so the first curve is always black. Deselecting a
+    curve moves the later ones up a colour. Past 10 curves the colours repeat.
     """
-    info = {n: classify(n) for n in names}
-    others = sorted({i["formulation"] or "" for i in info.values()
-                     if i["formulation"] not in FORMULATION_DASH})
-    other = iter(OTHER_COLORS * 10)
-    out = {}
-    for n in names:
-        i = info[n]
-        color = ION_COLORS[i["ion"]] if i["ion"] else next(other)
-        if i["state"] == "hydrated":
-            color = _lighten(color, 0.45)
-        f = i["formulation"]
-        dash = (FORMULATION_DASH[f] if f in FORMULATION_DASH
-                else OTHER_DASH[others.index(f or "") % len(OTHER_DASH)])
-        out[n] = {"color": color, "dash": dash, **i}
-    return out
+    return {n: {"color": CURVE_COLORS[k % len(CURVE_COLORS)], "dash": "solid"}
+            for k, n in enumerate(names)}
 
 
 # ── Curves and figure ───────────────────────────────────────────────────────
@@ -388,7 +364,7 @@ def build_figure(curves, *, normalize=True, window=NORM_WINDOW, r_range=R_RANGE,
         # Plot only the r range, so autoscale / double-click returns to it, not to r_max.
         sel = (c["r"] >= lo) & (c["r"] <= hi)
         fig.add_scatter(x=c["r"][sel], y=c["y"][sel], mode="lines", name=c.get("legend", c["label"]),
-                        line=dict(color=s["color"], dash=s["dash"], width=1.5))
+                        line=dict(color=s["color"], dash=s["dash"], width=2))
     fig.update_layout(
         # Own uirevision: zoom is kept while browsing curves, but a new r range resets it.
         xaxis=dict(title="r (Å)", range=list(r_range), uirevision=f"{lo:g}-{hi:g}"),
