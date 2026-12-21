@@ -49,7 +49,7 @@ def _explicit_view(sample, background, composition, dataformat, params, cx):
     qm, model = res["model"]
     fig_iq = _figure("Q (Å⁻¹)", "α·I_c (e.u. per atom)", uirev)
     fig_iq.add_scatter(x=qi, y=iq, name="α·I_c (sample, corrected)", mode="lines",
-                       line=dict(color=_COLORS["sub"], width=1))
+                       line=dict(color=_COLORS["sub"], width=2))
     fig_iq.add_scatter(x=qm, y=model + info["flat_b"], name="⟨f²⟩ + C" +
                        (" + b" if info["flat_term"] else ""), mode="lines",
                        line=dict(color="#d62728", width=1.2, dash="dash"))
@@ -62,7 +62,7 @@ def _explicit_view(sample, background, composition, dataformat, params, cx):
         fig = _figure("r (Å)" if key == "gr" else "Q (Å⁻¹)", ylabel, uirev)
         x, y = res[key]
         fig.add_scatter(x=x, y=y, mode="lines", name=ylabel, showlegend=False,
-                        line=dict(color=_COLORS["curve"], width=1.2))
+                        line=dict(color=_COLORS["curve"], width=2))
         fig.add_hline(y=base, line=dict(color="#aaa", width=1, dash="dot"))
         figs.append(fig)
     bg_txt = (f", background {background['name']} × {info['bgscale']:.4g}"
@@ -264,13 +264,13 @@ if HAS_PDFGETX:
         # pdfgetx normalizes), with the Q windows marked.
         fig_iq = _figure(q_unit, "Intensity (a.u.)", uirev)
         fig_iq.add_scatter(x=res["raw"][0], y=res["raw"][1], name=sample["name"],
-                           mode="lines", line=dict(color=_COLORS["raw"], width=1.2))
+                           mode="lines", line=dict(color=_COLORS["raw"], width=2))
         if res["background"] is not None:
             fig_iq.add_scatter(x=res["background"][0], y=res["background"][1],
                                name=f"{float(params['bgscale']):g} × {background['name']}",
-                               mode="lines", line=dict(color=_COLORS["bg"], width=1.2))
+                               mode="lines", line=dict(color=_COLORS["bg"], width=2))
             fig_iq.add_scatter(x=res["iq"][0], y=res["iq"][1], name="sample − background",
-                               mode="lines", line=dict(color=_COLORS["sub"], width=1))
+                               mode="lines", line=dict(color=_COLORS["sub"], width=2))
         cx_note = ""
         if HAS_XRAYLIB and cx_overlay and "on" in cx_overlay:
             from callbacks.callbacks_pdf_corrections import compton_overlay
@@ -288,19 +288,19 @@ if HAS_PDFGETX:
 
         fig_sq = _figure("Q (Å⁻¹)", "S(Q)", uirev)
         fig_sq.add_scatter(x=res["sq"][0], y=res["sq"][1], mode="lines", name="S(Q)",
-                           line=dict(color=_COLORS["curve"], width=1.2), showlegend=False)
+                           line=dict(color=_COLORS["curve"], width=2), showlegend=False)
         fig_sq.add_hline(y=1, line=dict(color="#aaa", width=1, dash="dot"))
         _vline(fig_sq, float(params["qmax"]), "qmax")
 
         fig_fq = _figure("Q (Å⁻¹)", "F(Q) (Å⁻¹)", uirev)
         fig_fq.add_scatter(x=res["fq"][0], y=res["fq"][1], mode="lines", name="F(Q)",
-                           line=dict(color=_COLORS["curve"], width=1.2), showlegend=False)
+                           line=dict(color=_COLORS["curve"], width=2), showlegend=False)
         fig_fq.add_hline(y=0, line=dict(color="#aaa", width=1, dash="dot"))
         _vline(fig_fq, float(params["qmax"]), "qmax")
 
         fig_gr = _figure("r (Å)", "G(r) (Å⁻²)", uirev)
         fig_gr.add_scatter(x=res["gr"][0], y=res["gr"][1], mode="lines", name="G(r)",
-                           line=dict(color=_COLORS["curve"], width=1.2), showlegend=False)
+                           line=dict(color=_COLORS["curve"], width=2), showlegend=False)
         fig_gr.add_hline(y=0, line=dict(color="#aaa", width=1, dash="dot"))
 
         bg_txt = (f", background {background['name']} × {float(params['bgscale']):g}"
