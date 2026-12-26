@@ -240,11 +240,12 @@ def weight_ref_options(files, current):
     State("grc-output-stem", "value"),
     State("grc-formats", "value"),
     State("grc-overwrite", "value"),
+    State("grc-csv-full", "value"),
     prevent_initial_call=True,
 )
 def export_plot(n_clicks, files, normalize, lo, hi, offset, rmin, rmax, markers, weighting,
                 ref, area_std, a_lo, a_hi, metric, f_lo, f_hi, folder, out_folder, stem,
-                formats, overwrite):
+                formats, overwrite, csv_full=None):
     if not n_clicks:
         raise PreventUpdate
     if not folder or not files:
@@ -258,8 +259,10 @@ def export_plot(n_clicks, files, normalize, lo, hi, offset, rmin, rmax, markers,
                                                       metric, f_lo, f_hi)
         if not curves:
             return "✘ Nothing to export (every file was skipped)."
+        csv_r_range = None if (csv_full and "full" in csv_full) else r_range
         written, skipped = export(fig, curves, out_folder, stem, formats,
-                                  bool(overwrite and "overwrite" in overwrite), r_range)
+                                  bool(overwrite and "overwrite" in overwrite),
+                                  csv_r_range=csv_r_range)
     except (GrCompareError, OSError, ValueError) as exc:
         return f"✘ {exc}"
     msg = f"✔ Wrote {', '.join(written)} to {out_folder}" if written else ""

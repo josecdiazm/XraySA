@@ -172,6 +172,34 @@ class TestInternalStandard(unittest.TestCase):
         self.assertNotIn("internal standard", g.curves_csv(off))
         self.assertTrue(all("s" not in c and "legend" not in c for c in off))
 
+    def test_export_csv_full_range_and_one_file_per_curve(self):
+        curves, _ = g.prepare_curves(self.d, [self.ref, self.cs], weight_ref=self.ref,
+                                     area_standard=True, area_metric="raw")
+        with tempfile.TemporaryDirectory() as out:
+            written, skipped = g.export(None, curves, out, "cmp", ["csv", "csv_each"], False)
+            tags = [g.curve_file_tag(c["label"]) for c in curves]
+            self.assertEqual(written, ["cmp.csv"] + [f"cmp_{t}.csv" for t in tags])
+            self.assertEqual(skipped, [])
+            for c, t in zip(curves, tags):
+                lines = [l for l in open(os.path.join(out, f"cmp_{t}.csv"), encoding="utf-8")
+                         if not l.startswith("#")]
+                self.assertEqual(lines[0].strip(), f"r_A,{c['label']}")
+                arr = np.array([[float(v) for v in l.split(",")] for l in lines[1:]])
+                np.testing.assert_allclose(arr[:, 0], c["r"], atol=1e-5)      # full r range by default
+                np.testing.assert_allclose(arr[:, 1], c["y"], rtol=1e-7, atol=1e-9)
+            # existing files are skipped unless overwrite; a restricted r range is honoured
+            written, skipped = g.export(None, curves, out, "cmp", ["csv_each"], False)
+            self.assertEqual((written, len(skipped)), ([], len(curves)))
+            g.export(None, curves, out, "cmp", ["csv"], True, csv_r_range=(0.0, 8.0))
+            rows = [l for l in open(os.path.join(out, "cmp.csv"), encoding="utf-8")
+                    if not l.startswith("#")][1:]
+            self.assertLessEqual(float(rows[-1].split(",")[0]), 8.0)
+
+    def test_curve_file_tag(self):
+        self.assertEqual(g.curve_file_tag("SPMA_GDMA_1_H_dry (cx)"), "SPMA_GDMA_1_H_dry_cx")
+        self.assertEqual(g.curve_file_tag("a/b c"), "a_b_c")
+        self.assertEqual(g.curve_file_tag(" / "), "curve")
+
 
 class TestGaussLinearFit(unittest.TestCase):
     R = np.arange(0, 1001) * 0.01

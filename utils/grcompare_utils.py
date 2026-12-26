@@ -380,6 +380,24 @@ def build_figure(curves, *, normalize=True, window=NORM_WINDOW, r_range=R_RANGE,
 
 # ── Export ──────────────────────────────────────────────────────────────────
 
+def _csv_curve_header(buf, curves):
+    """'# ...' lines: scale and offset of each curve, and its internal-standard numbers."""
+    for c in curves:
+        buf.write(f"# {c['label']}: scale (divided by) = {c['scale']:.6g}, offset = {c['offset']:g}\n")
+        if "s" in c:
+            qm = f", at qmax {c['qmax']:g} 1/A" if c.get("qmax") else ""
+            how = ("Gaussian + linear fit" if c.get("metric") == "fit" else "raw area") + \
+                (f" in {c['window'][0]:g}-{c['window'][1]:g} A" if c.get("window") else "")
+            buf.write(f"#   internal standard ({how}): s (multiplied) = {c['s']:.6g}, bond-peak area "
+                      f"before = {c['area']:.6g}, reference area = {c['ref_area']:.6g}{qm}\n")
+            if c.get("fit"):
+                f = c["fit"]
+                flag = "  ** residual > 10 % of peak" if f["residual"] > FIT_RESIDUAL_WARN else ""
+                buf.write(f"#   fit: centre = {f['centre']:.4f} A, FWHM = {f['fwhm']:.4f} A, "
+                          f"slope = {f['slope']:.4g}, residual = {f['residual'] * 100:.2f} % "
+                          f"of peak{flag}\n")
+
+
 def curves_csv(curves, r_range=None) -> str:
     """
     Plotted data (normalized and offset). Wide (one r column) when all files
@@ -396,20 +414,7 @@ def curves_csv(curves, r_range=None) -> str:
     same = all(len(r) == len(cut_curves[0][1]) and np.allclose(r, cut_curves[0][1], rtol=0, atol=1e-9)
                for _c, r, _y in cut_curves)
     buf.write("# G(r) comparison exported by XraySA\n")
-    for c in curves:
-        buf.write(f"# {c['label']}: scale (divided by) = {c['scale']:.6g}, offset = {c['offset']:g}\n")
-        if "s" in c:
-            qm = f", at qmax {c['qmax']:g} 1/A" if c.get("qmax") else ""
-            how = ("Gaussian + linear fit" if c.get("metric") == "fit" else "raw area") + \
-                (f" in {c['window'][0]:g}-{c['window'][1]:g} A" if c.get("window") else "")
-            buf.write(f"#   internal standard ({how}): s (multiplied) = {c['s']:.6g}, bond-peak area "
-                      f"before = {c['area']:.6g}, reference area = {c['ref_area']:.6g}{qm}\n")
-            if c.get("fit"):
-                f = c["fit"]
-                flag = "  ** residual > 10 % of peak" if f["residual"] > FIT_RESIDUAL_WARN else ""
-                buf.write(f"#   fit: centre = {f['centre']:.4f} A, FWHM = {f['fwhm']:.4f} A, "
-                          f"slope = {f['slope']:.4g}, residual = {f['residual'] * 100:.2f} % "
-                          f"of peak{flag}\n")
+    _csv_curve_header(buf, curves)
     if same:
         buf.write("r_A," + ",".join(c["label"] for c in curves) + "\n")
         r0 = cut_curves[0][1]
@@ -423,8 +428,32 @@ def curves_csv(curves, r_range=None) -> str:
     return buf.getvalue()
 
 
-def export(fig, curves, folder, stem, formats, overwrite, r_range=None):
-    """Write <stem>.png/.svg/.csv. Returns (written, skipped-existing)."""
+def curve_csv(c, r_range=None) -> str:
+    """One curve as plotted (weighted, scaled, offset): r_A and its values. Restricted to r_range if given."""
+    r, y = c["r"], c["y"]
+    if r_range is not None:
+        sel = (r >= r_range[0]) & (r <= r_range[1])
+        r, y = r[sel], y[sel]
+    buf = io.StringIO()
+    buf.write("# G(r) comparison exported by XraySA (one curve)\n")
+    _csv_curve_header(buf, [c])
+    buf.write(f"r_A,{c['label']}\n")
+    for ri, yi in zip(r, y):
+        buf.write(f"{ri:.6g},{yi:.8g}\n")
+    return buf.getvalue()
+
+
+def curve_file_tag(label_text: str) -> str:
+    """File-name-safe version of a curve label, e.g. 'SPMA_GDMA_1_H_dry (cx)' -> 'SPMA_GDMA_1_H_dry_cx'."""
+    return re.sub(r"[^A-Za-z0-9.+-]+", "_", label_text).strip("_") or "curve"
+
+
+def export(fig, curves, folder, stem, formats, overwrite, csv_r_range=None):
+    """
+    Write <stem>.png/.svg/.csv and, for "csv_each", <stem>_<curve label>.csv per curve.
+    csv_r_range limits the CSVs to an r range (None = each curve's full r range).
+    Returns (written, skipped-existing).
+    """
     if not folder or not os.path.isdir(folder):
         raise GrCompareError(f"output folder not found: {folder}")
     stem = (stem or "").strip() or "gr_comparison"
@@ -432,13 +461,29 @@ def export(fig, curves, folder, stem, formats, overwrite, r_range=None):
         raise GrCompareError("file name must not contain a path separator")
     written, skipped = [], []
     for fmt in formats:
+        if fmt == "csv_each":
+            used = set()
+            for c in curves:
+                tag = curve_file_tag(c["label"])
+                k, base = 2, tag
+                while tag in used:
+                    tag, k = f"{base}_{k}", k + 1
+                used.add(tag)
+                path = os.path.join(folder, f"{stem}_{tag}.csv")
+                if os.path.exists(path) and not overwrite:
+                    skipped.append(os.path.basename(path))
+                    continue
+                with open(path, "w", encoding="utf-8") as fh:
+                    fh.write(curve_csv(c, csv_r_range))
+                written.append(os.path.basename(path))
+            continue
         path = os.path.join(folder, f"{stem}.{fmt}")
         if os.path.exists(path) and not overwrite:
             skipped.append(os.path.basename(path))
             continue
         if fmt == "csv":
             with open(path, "w", encoding="utf-8") as fh:
-                fh.write(curves_csv(curves, r_range))
+                fh.write(curves_csv(curves, csv_r_range))
         else:
             fig.write_image(path, format=fmt, width=1100, height=650, scale=(3 if fmt == "png" else 1))
         written.append(os.path.basename(path))
