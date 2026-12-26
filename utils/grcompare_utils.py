@@ -139,6 +139,47 @@ def cx_qmax(folder: str, name: str) -> float | None:
         return None
 
 
+def reference_candidates(folder: str, names) -> list[str]:
+    """Loaded files usable as the weighting reference: _cx files whose .cfg gives a composition."""
+    return [n for n in (names or []) if is_cx(n) and cx_composition(folder, n)]
+
+
+def default_reference(candidates) -> str | None:
+    """H-form dry file if there is one, else any H form, else the first candidate."""
+    cands = list(candidates or [])
+    for want in ("dry", None):
+        for n in cands:
+            c = classify(n)
+            if c["ion"] == "H" and (want is None or c["state"] == want):
+                return n
+    return cands[0] if cands else None
+
+
+def qmax_mismatch(folder: str, names, ref=None) -> str | None:
+    """
+    None when every _cx file among names (and ref) has the same qmax in its .cfg;
+    otherwise a one-line description listing each file's qmax (ref marked).
+    """
+    items = [n for n in (names or []) if is_cx(n)]
+    if ref and ref not in items:
+        items.append(ref)
+    q = {n: cx_qmax(folder, n) for n in items}
+    known = {v for v in q.values() if v is not None}
+    if len(known) <= 1:
+        return None
+    return "qmax differs: " + "; ".join(
+        f"{label(n)}{' [reference]' if n == ref else ''} "
+        f"{'unknown' if q[n] is None else format(q[n], 'g')}" for n in items) + " Å⁻¹"
+
+
+def bond_peak_height(folder: str, name: str, window=None) -> float:
+    """Max of a _cx file's G(r), weighted to its own composition (s = 1), in the bond window."""
+    lo, hi = window or BOND_WINDOW
+    r, g, _c = weighted_cx_gr(folder, name, cx_composition(folder, name))
+    sel = (r >= lo) & (r <= hi)
+    return float(g[sel].max()) if sel.any() else float("nan")
+
+
 def family(name: str) -> str:
     """Membrane family for the internal-standard check: 'N117', 'SPMA-GDMA' or the formulation."""
     form = classify(name)["formulation"] or ""
@@ -258,7 +299,10 @@ def prepare_curves(folder, names, *, normalize=True, window=NORM_WINDOW, offset=
 
     weight_ref: a _cx file name. Every _cx file's G(r) is then recomputed from
     F(Q)·N<f>²/N<f>²_ref (per-sulfonate electron weighting); non-_cx files are
-    skipped with a warning.
+    skipped with a warning. The reference need not be among names: it is read
+    from the folder for the weighting and the internal standard but drawn only
+    if listed. Each weighted curve also gets "weight_ref", "ref_plotted",
+    "ref_qmax" and "qmax".
 
     area_standard (needs weight_ref): internal standard. Each weighted G is
     multiplied by s = A_ref/A so every bond-peak area equals the reference's.
@@ -278,10 +322,13 @@ def prepare_curves(folder, names, *, normalize=True, window=NORM_WINDOW, offset=
         raise GrCompareError(f"normalization window needs lo < hi (got {lo:g}–{hi:g} Å)")
     curves, warnings = [], []
     ref_comp = None
+    ref_info = {}
     if weight_ref:
         ref_comp = cx_composition(folder, weight_ref)
         if not ref_comp:
             raise GrCompareError(f"weighting reference {weight_ref} has no _cx .cfg composition")
+        ref_info = {"weight_ref": weight_ref, "ref_plotted": weight_ref in (names or []),
+                    "ref_qmax": cx_qmax(folder, weight_ref)}
     ref_area = None
     if area_standard:
         if not weight_ref:
@@ -319,7 +366,7 @@ def prepare_curves(folder, names, *, normalize=True, window=NORM_WINDOW, offset=
             scale = _window_max(r, g, (lo, hi)) if normalize else 1.0
             if normalize and scale <= 0:
                 raise GrCompareError(f"maximum in {lo:g}–{hi:g} Å is {scale:.3g} (≤ 0); can't normalize")
-            extra = {}
+            extra = dict(ref_info, qmax=cx_qmax(folder, name)) if ref_info else {}
             if area_standard:
                 area, fit = metric(r, g)
                 if area <= 0:
@@ -327,7 +374,7 @@ def prepare_curves(folder, names, *, normalize=True, window=NORM_WINDOW, offset=
                                          "can't scale to the reference")
                 s = ref_area / area
                 scale = 1.0 / s
-                extra = {"s": s, "area": area, "ref_area": ref_area, "metric": area_metric,
+                extra = {**extra, "s": s, "area": area, "ref_area": ref_area, "metric": area_metric,
                          "window": (a_lo, a_hi), "fit": fit,
                          "qmax": cx_qmax(folder, name), "legend": f"{label(name)} ×{s:.3f}"}
         except (GrCompareError, OSError) as exc:
@@ -380,8 +427,33 @@ def build_figure(curves, *, normalize=True, window=NORM_WINDOW, r_range=R_RANGE,
 
 # ── Export ──────────────────────────────────────────────────────────────────
 
+def _csv_setup_header(buf, curves):
+    """'# ...' lines: weighting reference (plotted or not), internal-standard mode, qmax check."""
+    c0 = curves[0] if curves else {}
+    if "weight_ref" not in c0:
+        buf.write("# per-sulfonate weighting: off; internal standard: off\n")
+        return
+    ref = c0["weight_ref"]
+    buf.write(f"# per-sulfonate weighting reference: {ref} "
+              f"({'plotted' if c0.get('ref_plotted') else 'not plotted'})"
+              f", qmax {'unknown' if c0.get('ref_qmax') is None else format(c0['ref_qmax'], 'g')} 1/A\n")
+    if "s" in c0:
+        how = ("Fitted (Gaussian + linear background)" if c0.get("metric") == "fit"
+               else "raw area (includes -4 pi rho0 r)")
+        buf.write(f"# internal standard: {how}, window {c0['window'][0]:g}-{c0['window'][1]:g} A; "
+                  "s per curve below\n")
+    else:
+        buf.write("# internal standard: off\n")
+    q = {c["label"]: c.get("qmax") for c in curves}
+    q[label(ref) + " [reference]"] = c0.get("ref_qmax")
+    if len({v for v in q.values() if v is not None}) > 1:
+        buf.write("# WARNING qmax differs: " + "; ".join(
+            f"{k} {'unknown' if v is None else format(v, 'g')}" for k, v in q.items()) + " 1/A\n")
+
+
 def _csv_curve_header(buf, curves):
     """'# ...' lines: scale and offset of each curve, and its internal-standard numbers."""
+    _csv_setup_header(buf, curves)
     for c in curves:
         buf.write(f"# {c['label']}: scale (divided by) = {c['scale']:.6g}, offset = {c['offset']:g}\n")
         if "s" in c:

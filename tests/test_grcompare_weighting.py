@@ -169,8 +169,48 @@ class TestInternalStandard(unittest.TestCase):
         self.assertEqual(g.family(self.n117), "N117")
         # off: no internal-standard lines, unchanged layout
         off, _ = g.prepare_curves(self.d, [self.ref, self.cs], weight_ref=self.ref)
-        self.assertNotIn("internal standard", g.curves_csv(off))
+        off_text = g.curves_csv(off)
+        self.assertIn("# internal standard: off", off_text)
+        self.assertNotIn("s (multiplied)", off_text)
         self.assertTrue(all("s" not in c and "legend" not in c for c in off))
+
+    def test_s_independent_of_reference_being_plotted(self):
+        kw = dict(weight_ref=self.ref, area_standard=True, area_metric="raw")
+        with_ref, _ = g.prepare_curves(self.d, [self.ref, self.cs], **kw)
+        without, _ = g.prepare_curves(self.d, [self.cs], **kw)
+        self.assertEqual([c["name"] for c in without], [self.cs])        # reference not drawn
+        a = next(c for c in with_ref if c["name"] == self.cs)
+        self.assertEqual(a["s"], without[0]["s"])
+        np.testing.assert_array_equal(a["y"], without[0]["y"])
+        self.assertTrue(a["ref_plotted"])
+        self.assertFalse(without[0]["ref_plotted"])
+        self.assertEqual(without[0]["weight_ref"], self.ref)
+        text = g.curves_csv(without)
+        self.assertIn(f"# per-sulfonate weighting reference: {self.ref} (not plotted), qmax 20 1/A", text)
+        self.assertIn("# internal standard: raw area (includes -4 pi rho0 r), window 1.3-1.7 A", text)
+        self.assertIn("s (multiplied) = ", text)
+        self.assertNotIn("WARNING qmax", text)
+        self.assertIn("(plotted)", g.curves_csv(with_ref))
+
+    def test_reference_candidates_default_and_qmax_mismatch(self):
+        names = sorted(os.listdir(self.d))
+        gr = [n for n in names if n.endswith(".gr")]
+        cands = g.reference_candidates(self.d, gr)
+        self.assertTrue({self.ref, self.cs, self.n117} <= set(cands))
+        self.assertTrue(all(g.is_cx(n) for n in cands))
+        self.assertEqual(g.default_reference([self.cs, self.ref]), self.ref)        # H dry before Cs
+        self.assertEqual(g.default_reference([self.cs, self.n117, self.ref]), self.n117)  # first H dry
+        self.assertIsNone(g.default_reference([]))
+        self.assertIsNone(g.qmax_mismatch(self.d, [self.cs], self.ref))
+        msg = g.qmax_mismatch(self.d, [self.cs], self.n117)
+        self.assertIn("18", msg)
+        self.assertIn("[reference]", msg)
+        curves, _ = g.prepare_curves(self.d, [self.cs, self.n117], weight_ref=self.ref,
+                                     area_standard=True, area_metric="raw")
+        self.assertIn("# WARNING qmax differs", g.curves_csv(curves))
+        r_, g_, _c = g.weighted_cx_gr(self.d, self.ref, g.cx_composition(self.d, self.ref))
+        sel = (r_ >= g.BOND_WINDOW[0]) & (r_ <= g.BOND_WINDOW[1])
+        self.assertAlmostEqual(g.bond_peak_height(self.d, self.ref), float(g_[sel].max()), places=12)
 
     def test_export_csv_full_range_and_one_file_per_curve(self):
         curves, _ = g.prepare_curves(self.d, [self.ref, self.cs], weight_ref=self.ref,

@@ -246,7 +246,7 @@ def _gr_compare_panel():
                                   value=[], inputStyle={"marginRight": "4px"},
                                   style={"fontSize": "0.9rem", "marginBottom": "4px"}),
                     html.Div([html.Span("Reference", style=small),
-                              dcc.Dropdown(id="grc-weight-ref", placeholder="a selected _cx file",
+                              dcc.Dropdown(id="grc-weight-ref", placeholder="any loaded _cx file (plotted or not)",
                                            style={"flex": "1", "fontSize": "0.85rem"})],
                              style=row),
                     dcc.Checklist(id="grc-area-std",

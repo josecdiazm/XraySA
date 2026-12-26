@@ -5,14 +5,16 @@ Logic in utils/grcompare_utils.py; works without diffpy.pdfgetx.
 
 from __future__ import annotations
 
+import os
+
 import plotly.graph_objects as go
 from dash import Input, Output, State, callback, no_update
 from dash.exceptions import PreventUpdate
 
 from callbacks._shared import error_figure, register_folder_browse_callback
 from utils.grcompare_utils import (
-    BOND_WINDOW, FIT_RESIDUAL_WARN, GrCompareError, build_figure, classify, export, family, is_cx, list_gr_files,
-    prepare_curves,
+    BOND_WINDOW, FIT_RESIDUAL_WARN, GrCompareError, bond_peak_height, build_figure, default_reference,
+    export, family, is_cx, label, list_gr_files, prepare_curves, qmax_mismatch, reference_candidates,
 )
 
 for _id in ("grc-folder", "grc-output-folder"):
@@ -38,28 +40,51 @@ def _on(value):
     Output("grc-files", "value"),
     Output("grc-load-status", "children"),
     Output("grc-output-folder", "value", allow_duplicate=True),
+    Output("grc-weight-ref", "options"),
+    Output("grc-weight-ref", "value"),
     Input("grc-load-btn", "n_clicks"),
     State("grc-folder", "value"),
     State("grc-output-folder", "value"),
+    State("grc-weight-ref", "value"),
     prevent_initial_call=True,
 )
-def load_folder(n_clicks, folder, out_folder):
+def load_folder(n_clicks, folder, out_folder, current_ref):
+    """
+    Load a folder. The Reference dropdown lists every loaded _cx file usable as a
+    reference, independent of the plotted selection. A chosen reference is kept if
+    the new folder has it, otherwise cleared (and the status says so); with none
+    chosen, the H-form dry file is the default.
+    """
     if not n_clicks:
         raise PreventUpdate
     try:
         names = list_gr_files(folder)
     except GrCompareError as exc:
-        return no_update, no_update, no_update, f"✘ {exc}", no_update
+        return no_update, no_update, no_update, f"✘ {exc}", no_update, no_update, no_update
     if not names:
-        return no_update, no_update, no_update, f"✘ No .gr files in {folder}", no_update
-    return folder, names, [], f"✔ {len(names)} .gr file(s)", out_folder or folder
+        return (no_update, no_update, no_update, f"✘ No .gr files in {folder}", no_update,
+                no_update, no_update)
+    cands = reference_candidates(folder, names)
+    status = f"✔ {len(names)} .gr file(s), {len(cands)} usable as reference"
+    if current_ref and current_ref in cands:
+        ref = current_ref
+    else:
+        ref = default_reference(cands)
+        if current_ref:
+            status += (f"\n⚠ reference {current_ref} is not in this folder: cleared"
+                       + (f"; now {ref}" if ref else ""))
+    return (folder, names, [], status, out_folder or folder,
+            [{"label": f, "value": f} for f in cands], ref)
 
 
-def _weight_ref(weighting, ref, files):
+def _weight_ref(weighting, ref, folder):
+    """The weighting reference (need not be plotted), or None when weighting is off."""
     if not _on(weighting):
         return None
-    if not ref or ref not in (files or []):
-        raise GrCompareError("choose a weighting reference among the selected _cx files")
+    if not ref:
+        raise GrCompareError("choose a weighting reference (any loaded _cx file)")
+    if not is_cx(ref) or not os.path.isfile(os.path.join(folder, ref)):
+        raise GrCompareError(f"weighting reference {ref} is not a _cx file in the loaded folder")
     return ref
 
 
@@ -85,7 +110,7 @@ def _figure_and_curves(folder, files, normalize, lo, hi, offset, rmin, rmax, mar
     norm = _on(normalize) and area_window is None
     curves, warnings = prepare_curves(folder, files, normalize=norm, window=(lo, hi),
                                       offset=offset,
-                                      weight_ref=_weight_ref(weighting, ref, files),
+                                      weight_ref=_weight_ref(weighting, ref, folder),
                                       area_standard=area_window is not None,
                                       **({"area_metric": metric, "area_window": area_window,
                                           "fit_window": area_window} if area_window else {}))
@@ -134,20 +159,28 @@ def update_plot(files, normalize, lo, hi, offset, rmin, rmax, markers, weighting
     except GrCompareError as exc:
         return error_figure(str(exc)), f"✘ {exc}"
     area = _on(area_std)
-    status = f"✔ {len(curves)} curve(s)"
+    weighted = _on(weighting)
+    mismatch = qmax_mismatch(folder, files, ref if weighted else None)
+    status = f"⚠ {mismatch}: compare with care\n" if mismatch else ""
+    status += f"✔ {len(curves)} curve(s)"
     if _on(normalize) and not area:
         status += f", each divided by its maximum in {float(lo):g}–{float(hi):g} Å"
-    if _on(weighting):
-        status += f", each F(Q) weighted by N⟨f⟩²/N⟨f⟩² of {ref}"
+    if weighted:
+        status += (f", each F(Q) weighted by N⟨f⟩²/N⟨f⟩² of the reference "
+                   f"{_ref_text(ref, files)}")
         if area:
-            status += "\n" + _internal_standard(curves, ref, _on(normalize))
-        status += "\n" + _bond_peaks(curves, ref)
+            status += "\n" + _internal_standard(curves, ref, _on(normalize), files)
+        status += "\n" + _bond_peaks(curves, ref, folder, files)
     if warnings:
         status += "\n⚠ skipped: " + "; ".join(warnings)
     return fig, status
 
 
-def _internal_standard(curves, ref, normalize_ticked):
+def _ref_text(ref, files):
+    return f"{label(ref)}" + ("" if ref in (files or []) else " (not plotted)")
+
+
+def _internal_standard(curves, ref, normalize_ticked, files=None):
     """Status lines for the internal standard: s (and fit) per curve, qmax, warnings."""
     if not curves:
         return "Internal standard: no curves"
@@ -155,8 +188,7 @@ def _internal_standard(curves, ref, normalize_ticked):
     fitted = curves[0]["metric"] == "fit"
     how = ("Gaussian + linear-background fit" if fitted else
            "raw area (includes the −4πρ0 r baseline)")
-    ref_c = next((c for c in curves if c["name"] == ref), None)
-    ref_label = ref_c["label"] if ref_c else ref
+    ref_label = _ref_text(ref, files if files is not None else [c["name"] for c in curves])
     a_ref = curves[0]["ref_area"] if curves else float("nan")
     qmaxes = sorted({c["qmax"] for c in curves if c.get("qmax") is not None})
     q_txt = (f"{qmaxes[0]:g} Å⁻¹" if len(qmaxes) == 1 else
@@ -186,7 +218,7 @@ def _internal_standard(curves, ref, normalize_ticked):
     return "\n".join(lines)
 
 
-def _bond_peaks(curves, ref):
+def _bond_peaks(curves, ref, folder=None, files=None):
     """Bond-peak height (max G in BOND_WINDOW, after any internal-standard s) and its ratio to the reference."""
     lo, hi = BOND_WINDOW
     peaks = {}
@@ -195,25 +227,16 @@ def _bond_peaks(curves, ref):
         g = c["G"] * c.get("s", 1.0)
         peaks[c["name"]] = float(g[sel].max()) if sel.any() else float("nan")
     p_ref = peaks.get(ref)
+    extra = ""
+    if p_ref is None and folder and ref:          # reference not plotted: its own height (s = 1)
+        try:
+            p_ref = bond_peak_height(folder, ref)
+            extra = f"; reference {_ref_text(ref, files)} {p_ref:.3f}"
+        except (GrCompareError, OSError, ValueError):
+            p_ref = None
     parts = [f"{c['label']} {peaks[c['name']]:.3f}"
              + (f" ({peaks[c['name']] / p_ref:.3f}× ref)" if p_ref else "") for c in curves]
-    return f"Bond peak, max G in {lo:g}–{hi:g} Å: " + "; ".join(parts)
-
-
-@callback(
-    Output("grc-weight-ref", "options"),
-    Output("grc-weight-ref", "value"),
-    Input("grc-files", "value"),
-    State("grc-weight-ref", "value"),
-)
-def weight_ref_options(files, current):
-    """Reference choices: the selected _cx files; default the H form, else the first."""
-    cx = [f for f in (files or []) if is_cx(f)]
-    if current in cx:
-        value = current
-    else:
-        value = next((f for f in cx if classify(f)["ion"] == "H"), cx[0] if cx else None)
-    return [{"label": f, "value": f} for f in cx], value
+    return f"Bond peak, max G in {lo:g}–{hi:g} Å: " + "; ".join(parts) + extra
 
 
 @callback(
@@ -266,6 +289,9 @@ def export_plot(n_clicks, files, normalize, lo, hi, offset, rmin, rmax, markers,
     except (GrCompareError, OSError, ValueError) as exc:
         return f"✘ {exc}"
     msg = f"✔ Wrote {', '.join(written)} to {out_folder}" if written else ""
+    mismatch = qmax_mismatch(folder, files, ref if _on(weighting) else None)
+    if mismatch:
+        msg += ("\n" if msg else "") + f"⚠ {mismatch} (also noted in the CSV header)"
     if skipped:
         msg += ("\n" if msg else "") + (f"⚠ {', '.join(skipped)} already exist(s); tick "
                                          f"'Overwrite existing files' to replace")
