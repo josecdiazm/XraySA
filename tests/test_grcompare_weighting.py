@@ -287,6 +287,13 @@ class TestReferenceChoice(unittest.TestCase):
         self.assertIn("choose a reference", msg)
         self.assertFalse(os.path.exists(os.path.join(self.d, "x.csv")))
 
+    def test_legend_inside_plot_like_iq(self):
+        fig, _status = self.plot([self.cs, self.n117], ["on"], self.ref, ["on"])
+        leg = fig.layout.legend
+        self.assertEqual((leg.x, leg.y, leg.xanchor), (0.98, 0.98, "right"))
+        self.assertTrue(0 <= leg.x <= 1 and 0 <= leg.y <= 1)     # inside the axes, not beside them
+        self.assertEqual(leg.bgcolor, "rgba(255,255,255,0.6)")
+
     def test_choice_survives_selection_changes(self):
         import dash._callback as dc
         writers = [c for c in dc.GLOBAL_CALLBACK_LIST if "grc-weight-ref.value" in str(c["output"])]

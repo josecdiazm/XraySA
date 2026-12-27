@@ -409,7 +409,9 @@ def build_figure(curves, *, normalize=True, window=NORM_WINDOW, r_range=R_RANGE,
                      if area_window is not None else
                      ("G(r) / max in %g–%g Å" % tuple(window)) if normalize else "G(r) (Å⁻²)"),
         template="plotly_white", margin=dict(l=70, r=20, t=30, b=50), uirevision=uirevision,
-        legend=dict(font=dict(size=10), bgcolor="rgba(255,255,255,0.7)"),
+        # Inside the plot, top right, as in the PDF tab's I(Q) plot.
+        legend=dict(x=0.98, y=0.98, xanchor="right", font=dict(size=10),
+                    bgcolor="rgba(255,255,255,0.6)"),
     )
     return fig
 
