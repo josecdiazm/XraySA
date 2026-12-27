@@ -144,17 +144,6 @@ def reference_candidates(folder: str, names) -> list[str]:
     return [n for n in (names or []) if is_cx(n) and cx_composition(folder, n)]
 
 
-def default_reference(candidates) -> str | None:
-    """H-form dry file if there is one, else any H form, else the first candidate."""
-    cands = list(candidates or [])
-    for want in ("dry", None):
-        for n in cands:
-            c = classify(n)
-            if c["ion"] == "H" and (want is None or c["state"] == want):
-                return n
-    return cands[0] if cands else None
-
-
 def qmax_mismatch(folder: str, names, ref=None) -> str | None:
     """
     None when every _cx file among names (and ref) has the same qmax in its .cfg;

@@ -13,7 +13,7 @@ from dash.exceptions import PreventUpdate
 
 from callbacks._shared import error_figure, register_folder_browse_callback
 from utils.grcompare_utils import (
-    BOND_WINDOW, FIT_RESIDUAL_WARN, GrCompareError, bond_peak_height, build_figure, default_reference,
+    BOND_WINDOW, FIT_RESIDUAL_WARN, GrCompareError, bond_peak_height, build_figure,
     export, family, is_cx, label, list_gr_files, prepare_curves, qmax_mismatch, reference_candidates,
 )
 
@@ -51,9 +51,10 @@ def _on(value):
 def load_folder(n_clicks, folder, out_folder, current_ref):
     """
     Load a folder. The Reference dropdown lists every loaded _cx file usable as a
-    reference, independent of the plotted selection. A chosen reference is kept if
-    the new folder has it, otherwise cleared (and the status says so); with none
-    chosen, the H-form dry file is the default.
+    reference, independent of the plotted selection. Every Load clears the reference
+    (even if the same file is still in the folder; the status says so) and nothing is
+    picked for you: the dropdown stays empty until you choose one. Changing the
+    plotted selection never touches it.
     """
     if not n_clicks:
         raise PreventUpdate
@@ -66,15 +67,14 @@ def load_folder(n_clicks, folder, out_folder, current_ref):
                 no_update, no_update)
     cands = reference_candidates(folder, names)
     status = f"✔ {len(names)} .gr file(s), {len(cands)} usable as reference"
-    if current_ref and current_ref in cands:
-        ref = current_ref
-    else:
-        ref = default_reference(cands)
-        if current_ref:
-            status += (f"\n⚠ reference {current_ref} is not in this folder: cleared"
-                       + (f"; now {ref}" if ref else ""))
+    if current_ref:
+        status += f"\n⚠ reference {current_ref} cleared on Load: choose a reference"
     return (folder, names, [], status, out_folder or folder,
-            [{"label": f, "value": f} for f in cands], ref)
+            [{"label": f, "value": f} for f in cands], None)
+
+
+CHOOSE_REF = ("Per-sulfonate weighting is on: choose a reference "
+              "(any loaded _cx file, plotted or not)")
 
 
 def _weight_ref(weighting, ref, folder):
@@ -82,7 +82,7 @@ def _weight_ref(weighting, ref, folder):
     if not _on(weighting):
         return None
     if not ref:
-        raise GrCompareError("choose a weighting reference (any loaded _cx file)")
+        raise GrCompareError(CHOOSE_REF)
     if not is_cx(ref) or not os.path.isfile(os.path.join(folder, ref)):
         raise GrCompareError(f"weighting reference {ref} is not a _cx file in the loaded folder")
     return ref
@@ -151,6 +151,8 @@ def update_plot(files, normalize, lo, hi, offset, rmin, rmax, markers, weighting
                 area_std, a_lo, a_hi, metric, f_lo, f_hi, folder):
     if not folder or not files:
         return _blank("Load a folder and choose .gr files"), ""
+    if _on(weighting) and not ref:
+        return _blank("Choose a reference"), f"⚠ {CHOOSE_REF}"
     try:
         fig, curves, warnings, _r = _figure_and_curves(folder, files, normalize, lo, hi,
                                                        offset, rmin, rmax, markers,

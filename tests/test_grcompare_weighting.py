@@ -192,15 +192,12 @@ class TestInternalStandard(unittest.TestCase):
         self.assertNotIn("WARNING qmax", text)
         self.assertIn("(plotted)", g.curves_csv(with_ref))
 
-    def test_reference_candidates_default_and_qmax_mismatch(self):
+    def test_reference_candidates_and_qmax_mismatch(self):
         names = sorted(os.listdir(self.d))
         gr = [n for n in names if n.endswith(".gr")]
         cands = g.reference_candidates(self.d, gr)
         self.assertTrue({self.ref, self.cs, self.n117} <= set(cands))
         self.assertTrue(all(g.is_cx(n) for n in cands))
-        self.assertEqual(g.default_reference([self.cs, self.ref]), self.ref)        # H dry before Cs
-        self.assertEqual(g.default_reference([self.cs, self.n117, self.ref]), self.n117)  # first H dry
-        self.assertIsNone(g.default_reference([]))
         self.assertIsNone(g.qmax_mismatch(self.d, [self.cs], self.ref))
         msg = g.qmax_mismatch(self.d, [self.cs], self.n117)
         self.assertIn("18", msg)
@@ -239,6 +236,65 @@ class TestInternalStandard(unittest.TestCase):
         self.assertEqual(g.curve_file_tag("SPMA_GDMA_1_H_dry (cx)"), "SPMA_GDMA_1_H_dry_cx")
         self.assertEqual(g.curve_file_tag("a/b c"), "a_b_c")
         self.assertEqual(g.curve_file_tag(" / "), "curve")
+
+
+@unittest.skipUnless(cu.HAS_XRAYLIB, "xraylib not installed")
+class TestReferenceChoice(unittest.TestCase):
+    """No default reference on Load; 'choose a reference' while weighting is on."""
+
+    def setUp(self):
+        from callbacks import callbacks_grcompare as cb
+        self.cb = cb
+        self.tmp = tempfile.TemporaryDirectory()
+        d = self.d = self.tmp.name
+        self.ref = _write_pair_cx(d, "SPMA_GDMA_1_H_dry_avg", H, 1.0)
+        self.cs = _write_pair_cx(d, "SPMA_GDMA_1_Cs_dry_avg", CS, 0.7)
+        self.n117 = _write_pair_cx(d, "N117_H_dry_avg", "C20.116F39.232O5S1H1", 1.3, qmax=18)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def plot(self, files, weighting, ref, area_std=None):
+        return self.cb.update_plot(files, [], 1.3, 1.7, 0, 1, 10, [], weighting, ref,
+                                   area_std, 1.3, 1.7, "fit", 1.2, 1.8, self.d)
+
+    def test_load_leaves_reference_empty(self):
+        folder, names, sel, status, _out, opts, ref = self.cb.load_folder(1, self.d, None, None)
+        self.assertIsNone(ref)                                   # H dry is present but not picked
+        self.assertIn(self.ref, [o["value"] for o in opts])
+        self.assertEqual(sel, [])
+        self.assertNotIn("⚠", status)
+
+    def test_every_load_clears_the_reference(self):
+        for chosen in (self.cs, self.ref, "Other_H_dry_avg_cx.gr"):  # in the folder or not
+            *_, status, _out, opts, ref = self.cb.load_folder(2, self.d, self.d, chosen)
+            self.assertIsNone(ref)                               # cleared, nothing put in its place
+            self.assertIn(f"reference {chosen} cleared on Load: choose a reference", status)
+            self.assertIn(self.ref, [o["value"] for o in opts])  # still offered
+
+    def test_status_asks_for_a_reference_while_weighting_is_on(self):
+        for area in (None, ["on"]):
+            fig, status = self.plot([self.cs], ["on"], None, area)
+            self.assertIn("choose a reference", status)
+            self.assertNotIn("✘", status)
+            self.assertEqual(fig.layout.annotations[0].text, "Choose a reference")
+        fig, status = self.plot([self.cs], [], None)             # weighting off: plots as usual
+        self.assertTrue(status.startswith("✔ 1 curve(s)"))
+        self.assertNotIn("choose a reference", status)
+        msg = self.cb.export_plot(1, [self.cs], [], 1.3, 1.7, 0, 1, 10, [], ["on"], None,
+                                  None, 1.3, 1.7, "fit", 1.2, 1.8, self.d, self.d, "x",
+                                  ["csv"], [], ["full"])
+        self.assertIn("choose a reference", msg)
+        self.assertFalse(os.path.exists(os.path.join(self.d, "x.csv")))
+
+    def test_choice_survives_selection_changes(self):
+        import dash._callback as dc
+        writers = [c for c in dc.GLOBAL_CALLBACK_LIST if "grc-weight-ref.value" in str(c["output"])]
+        self.assertEqual(len(writers), 1)                        # only Load sets the reference
+        for files in ([self.cs], [self.cs, self.n117], [self.n117]):
+            _fig, status = self.plot(files, ["on"], self.ref, ["on"])
+            self.assertIn(g.label(self.ref) + " (not plotted)", status)
+            self.assertNotIn("choose a reference", status)
 
 
 class TestGaussLinearFit(unittest.TestCase):
