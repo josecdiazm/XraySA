@@ -400,7 +400,10 @@ def layout():
                             html.Div([_field(k) for k in FIELD_PARAMS],
                                      style={"marginTop": "8px"}),
                             html.Div("Q in Å⁻¹, r in Å. bgscale is used only with a "
-                                     "background. qmax ≤ qmaxinst.", style=_HINT_STYLE),
+                                     "background. qmax ≤ qmaxinst. rmin and rmax set only "
+                                     "the G(r) plot's range: saved files always run from "
+                                     "r = 0 to 30 Å (or to rmax, if larger).",
+                                     style=_HINT_STYLE),
                         ),
 
                         _corrections_section(),

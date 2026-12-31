@@ -3,7 +3,9 @@ Dash callbacks for the PDF Reduction tab (diffpy.pdfgetx / PDFgetX3).
 
 Every plot update reruns the full reduction from the uploaded texts
 (milliseconds for a few thousand points), and Save reruns it once more
-with an output folder, so what is written is exactly what is shown.
+with an output folder, so what is written is exactly what is shown. rmin and
+rmax only set the G(r) plot's r range; the reduction always runs from r = 0
+to max(30 Å, rmax) (_r_split), so saved .gr files keep that whole range.
 """
 
 from __future__ import annotations
@@ -11,6 +13,7 @@ from __future__ import annotations
 import base64
 import os
 
+import numpy as np
 import plotly.graph_objects as go
 from dash import Input, Output, State, callback, ctx, no_update
 from dash.exceptions import PreventUpdate
@@ -18,7 +21,7 @@ from dash.exceptions import PreventUpdate
 from callbacks._shared import register_folder_browse_callback, error_figure
 from tabs.tab_pdf import FIELD_PARAMS, SLIDER_PARAMS
 from utils.pdf_utils import (
-    DATAFORMATS, HAS_PDFGETX, PDFReductionError, inspect_chi, reduce_pdf,
+    DATAFORMATS, DEFAULTS, HAS_PDFGETX, PDFReductionError, inspect_chi, reduce_pdf,
 )
 from utils.compton_utils import HAS_XRAYLIB, ComptonError
 
@@ -35,7 +38,38 @@ def _cx_settings(explicit, fit_lo, energy, n, sensor, mm, flat) -> dict:
             "energy": energy, "n": n, "sensor": sensor, "mm": mm, "flat": flat}
 
 
-def _explicit_view(sample, background, composition, dataformat, params, cx):
+def _r_split(params):
+    """
+    (params for the reduction, G(r) plot range). rmin and rmax only set the
+    G(r) plot's r range: the reduction, and so every saved .gr, always runs
+    from r = 0 to max(30 Å, rmax). They change no G value, only the grid's
+    ends, so the plot shows exactly the saved values.
+    """
+    try:
+        lo, hi = float(params["rmin"]), float(params["rmax"])
+    except (TypeError, ValueError):
+        raise PDFReductionError("rmin and rmax must be numbers") from None
+    if not lo < hi:
+        raise PDFReductionError(f"need rmin < rmax (got {lo:g}–{hi:g} Å)")
+    full = dict(params, rmin=0.0, rmax=max(float(DEFAULTS["rmax"]), hi))
+    return full, (lo, hi)
+
+
+def _gr_figure(x, y, uirev, r_range):
+    """G(r) plot of the points inside r_range, so the y axis fits that range."""
+    lo, hi = r_range
+    sel = (x >= lo) & (x <= hi)
+    fig = _figure("r (Å)", "G(r) (Å⁻²)", uirev)
+    fig.add_scatter(x=x[sel], y=y[sel], mode="lines", name="G(r)", showlegend=False,
+                    line=dict(color=_COLORS["curve"], width=2))
+    fig.add_hline(y=0, line=dict(color="#aaa", width=1, dash="dot"))
+    # Own uirevision: zoom is kept while other settings change, a new r range resets it.
+    fig.update_xaxes(range=[lo, hi], uirevision=f"{lo:g}-{hi:g}")
+    fig.update_yaxes(uirevision=f"{lo:g}-{hi:g}")
+    return fig
+
+
+def _explicit_view(sample, background, composition, dataformat, params, cx, r_range):
     """The four plots and status line for the Explicit Compton mode."""
     from callbacks.callbacks_pdf_corrections import run_explicit
     try:
@@ -58,13 +92,14 @@ def _explicit_view(sample, background, composition, dataformat, params, cx):
     _vline(fig_iq, info["qmin"], "qmin")
     _vline(fig_iq, info["qmax"], "qmax")
     figs = [fig_iq]
-    for key, ylabel, base in (("sq", "S(Q)", 1), ("fq", "F(Q) (Å⁻¹)", 0), ("gr", "G(r) (Å⁻²)", 0)):
-        fig = _figure("r (Å)" if key == "gr" else "Q (Å⁻¹)", ylabel, uirev)
+    for key, ylabel, base in (("sq", "S(Q)", 1), ("fq", "F(Q) (Å⁻¹)", 0)):
+        fig = _figure("Q (Å⁻¹)", ylabel, uirev)
         x, y = res[key]
         fig.add_scatter(x=x, y=y, mode="lines", name=ylabel, showlegend=False,
                         line=dict(color=_COLORS["curve"], width=2))
         fig.add_hline(y=base, line=dict(color="#aaa", width=1, dash="dot"))
         figs.append(fig)
+    figs.append(_gr_figure(*res["gr"], uirev, r_range))
     bg_txt = (f", background {background['name']} × {info['bgscale']:.4g}"
               + (" (= T)" if info["bgscale_is_T"] else "") if background else ", no background")
     rp = (f"rpoly {info['rpoly']:g} (porder {info['porder']:.3f})" if info["rpoly"]
@@ -248,8 +283,14 @@ if HAS_PDFGETX:
         explicit, values = rest[:len(_CX_EXPLICIT_IDS)], rest[len(_CX_EXPLICIT_IDS):]
         params = _params(values, composition, dataformat)
         cx = _cx_settings(explicit, cx_fit_lo, cx_energy, cx_n, cx_sensor, cx_mm, cx_flat)
+        try:
+            params, r_range = _r_split(params)
+        except PDFReductionError as exc:
+            err = error_figure(str(exc))
+            return err, err, err, err, f"✘ {exc}"
         if cx["mode"] == "explicit" and HAS_XRAYLIB:
-            return _explicit_view(sample, background, composition, dataformat, params, cx)
+            return _explicit_view(sample, background, composition, dataformat, params, cx,
+                                  r_range)
         try:
             res = _reduce(sample, background, params)
         except PDFReductionError as exc:
@@ -298,10 +339,7 @@ if HAS_PDFGETX:
         fig_fq.add_hline(y=0, line=dict(color="#aaa", width=1, dash="dot"))
         _vline(fig_fq, float(params["qmax"]), "qmax")
 
-        fig_gr = _figure("r (Å)", "G(r) (Å⁻²)", uirev)
-        fig_gr.add_scatter(x=res["gr"][0], y=res["gr"][1], mode="lines", name="G(r)",
-                           line=dict(color=_COLORS["curve"], width=2), showlegend=False)
-        fig_gr.add_hline(y=0, line=dict(color="#aaa", width=1, dash="dot"))
+        fig_gr = _gr_figure(np.asarray(res["gr"][0]), np.asarray(res["gr"][1]), uirev, r_range)
 
         bg_txt = (f", background {background['name']} × {float(params['bgscale']):g}"
                   if background else ", no background")
@@ -341,17 +379,19 @@ if HAS_PDFGETX:
         n_p = len(_PARAM_KEYS)
         values, card, explicit = rest[:n_p], rest[n_p:n_p + 6], rest[n_p + 6:]
         cx = _cx_settings(explicit, *card)
+        try:
+            params, _r = _r_split(_params(values, composition, dataformat))
+        except PDFReductionError as exc:
+            return f"✘ {exc}"
         if cx["mode"] == "explicit" and HAS_XRAYLIB:
-            return _save_explicit(sample, background, composition, dataformat,
-                                  _params(values, composition, dataformat), cx,
+            return _save_explicit(sample, background, composition, dataformat, params, cx,
                                   output_folder, stem)
         try:
-            res = _reduce(sample, background, _params(values, composition, dataformat),
-                          output_dir=output_folder, stem=stem)
+            res = _reduce(sample, background, params, output_dir=output_folder, stem=stem)
         except PDFReductionError as exc:
             return f"✘ {exc}"
         names = ", ".join(os.path.basename(p) for p in res["written"])
-        return f"✔ Wrote {names}\n   to {output_folder}"
+        return f"✔ Wrote {names} (G(r) r {params['rmin']:g}–{params['rmax']:g} Å)\n   to {output_folder}"
 
 
 def _save_explicit(sample, background, composition, dataformat, params, cx, folder, stem):
@@ -368,4 +408,5 @@ def _save_explicit(sample, background, composition, dataformat, params, cx, fold
     except (ComptonError, TypeError, ValueError, OSError) as exc:
         return f"✘ explicit Compton: {exc}"
     names = ", ".join(os.path.basename(p) for p in written)
-    return f"✔ Wrote {names}\n   to {folder}"
+    return (f"✔ Wrote {names} (G(r) r {params['rmin']:g}–{params['rmax']:g} Å)\n"
+            f"   to {folder}")
