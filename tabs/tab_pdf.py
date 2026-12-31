@@ -15,7 +15,7 @@ from utils.compton_utils import (
 )
 from utils.explicit_pdf_utils import DEFAULT_DENSITY, DEFAULT_THICKNESS_MM
 from utils.grcompare_utils import (
-    BOND_AREA_WINDOW as GRC_AREA_WINDOW, BOND_FIT_WINDOW as GRC_FIT_WINDOW, MARKERS as GRC_MARKERS, NORM_WINDOW as GRC_NORM_WINDOW,
+    BOND_AREA_WINDOW as GRC_AREA_WINDOW, BOND_FIT_WINDOW as GRC_FIT_WINDOW, MARKERS as GRC_MARKERS,
     R_RANGE as GRC_R_RANGE,
 )
 
@@ -206,8 +206,8 @@ def _gr_compare_panel():
     return html.Div([
         html.Hr(style={"marginTop": "24px"}),
         html.H5("G(r) comparison", style={"color": "#495057"}),
-        html.P("Overlay .gr files, each normalized to its own maximum in a window (the "
-               "polymer bond peak by default), with an optional offset between curves. Colour "
+        html.P("Overlay .gr files, optionally weighted per sulfonate and scaled to a "
+               "reference by an internal standard, with an optional offset between curves. Colour "
                "follows the ion in the file name, line dash the formulation, and lighter shades "
                "mark hydrated samples.", style={"color": "#6c757d"}),
         dcc.Store(id="grc-folder-store"),
@@ -223,16 +223,7 @@ def _gr_compare_panel():
                                  style={"fontSize": "0.85rem", "marginTop": "8px"}),
                 ),
                 _section(
-                    "📏 Normalization and display",
-                    dcc.Checklist(id="grc-normalize",
-                                  options=[{"label": " Normalize each curve to its maximum in the "
-                                                     "window", "value": "on"}],
-                                  value=["on"], inputStyle={"marginRight": "4px"},
-                                  style={"fontSize": "0.9rem", "marginBottom": "6px"}),
-                    html.Div([html.Span("Window (Å)", style=small),
-                              _num("grc-norm-lo", GRC_NORM_WINDOW[0]),
-                              html.Span("–", style={"margin": "0 4px"}),
-                              _num("grc-norm-hi", GRC_NORM_WINDOW[1])], style=row),
+                    "📏 Display",
                     html.Div([html.Span("Offset between curves", style=small),
                               _num("grc-offset", 0, "80px")], style=row),
                     html.Div([html.Span("r range (Å)", style=small),

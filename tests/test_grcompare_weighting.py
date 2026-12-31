@@ -83,8 +83,6 @@ class TestWeighting(unittest.TestCase):
             self.assertIn("not an explicit-Compton", warnings[0])
 
 
-if __name__ == "__main__":
-    unittest.main()
 
 
 def _write_pair_cx(folder, stem, composition, amp, qmax=20.0):
@@ -129,7 +127,7 @@ class TestInternalStandard(unittest.TestCase):
                 curves, warn = g.prepare_curves(self.d, [self.ref, self.cs, self.n117],
                                                 weight_ref=self.ref, area_standard=True,
                                                 area_metric="raw", area_window=win,
-                                                normalize=True, offset=0.5)
+                                                offset=0.5)
                 self.assertEqual(warn, [])
                 by = {c["name"]: c for c in curves}
                 self.assertAlmostEqual(by[self.ref]["s"], 1.0, places=12)
@@ -255,7 +253,7 @@ class TestReferenceChoice(unittest.TestCase):
         self.tmp.cleanup()
 
     def plot(self, files, weighting, ref, area_std=None):
-        return self.cb.update_plot(files, [], 1.3, 1.7, 0, 1, 10, [], weighting, ref,
+        return self.cb.update_plot(files, 0, 1, 10, [], weighting, ref,
                                    area_std, 1.3, 1.7, "fit", 1.2, 1.8, self.d)
 
     def test_load_leaves_reference_empty(self):
@@ -281,7 +279,7 @@ class TestReferenceChoice(unittest.TestCase):
         fig, status = self.plot([self.cs], [], None)             # weighting off: plots as usual
         self.assertTrue(status.startswith("✔ 1 curve(s)"))
         self.assertNotIn("choose a reference", status)
-        msg = self.cb.export_plot(1, [self.cs], [], 1.3, 1.7, 0, 1, 10, [], ["on"], None,
+        msg = self.cb.export_plot(1, [self.cs], 0, 1, 10, [], ["on"], None,
                                   None, 1.3, 1.7, "fit", 1.2, 1.8, self.d, self.d, "x",
                                   ["csv"], [], ["full"])
         self.assertIn("choose a reference", msg)
@@ -358,3 +356,24 @@ class TestInternalStandardFit(TestInternalStandard):
         text = g.curves_csv(curves)
         self.assertIn("internal standard (Gaussian + linear fit in 1.2-1.8 A)", text)
         self.assertIn("fit: centre = ", text)
+
+
+class MaxNormalizationRemoved(unittest.TestCase):
+    def test_default_unscaled_and_normalize_true_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "a.gr"), "w") as fh:
+                fh.write("\n".join(f"{x} {3 * np.sin(x)}" for x in np.arange(0, 10, 0.01)))
+            curves, warn = g.prepare_curves(d, ["a.gr"])
+            self.assertEqual(warn, [])
+            self.assertEqual(curves[0]["scale"], 1.0)
+            np.testing.assert_array_equal(curves[0]["y"], curves[0]["G"])
+            self.assertEqual(g.prepare_curves(d, ["a.gr"], normalize=False)[0][0]["scale"], 1.0)
+            with self.assertRaises(g.GrCompareError):
+                g.prepare_curves(d, ["a.gr"], normalize=True)
+            fig = g.build_figure(curves)
+            self.assertEqual(fig.layout.yaxis.title.text, "G(r) (Å⁻²)")
+            self.assertEqual(len(fig.layout.shapes), len(g.MARKERS))   # no shaded window
+
+
+if __name__ == "__main__":
+    unittest.main()

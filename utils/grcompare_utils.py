@@ -1,9 +1,8 @@
 """
 G(r) comparison (PDF Reduction tab, "G(r) comparison" panel).
 
-Overlay several .gr files, each optionally normalized to its own maximum in
-a window (default 1.30–1.60 Å, the polymer C–C/C–O bond peak), with a
-vertical offset between curves. Curves are solid lines coloured by the
+Overlay several .gr files, optionally weighted per sulfonate and scaled by an
+internal standard (bond-peak area), with a vertical offset between curves. Curves are solid lines coloured by the
 order they were selected in (CURVE_COLORS), not by their file names.
 """
 
@@ -16,7 +15,6 @@ import re
 import numpy as np
 import plotly.graph_objects as go
 
-NORM_WINDOW = (1.30, 1.60)
 BOND_WINDOW = (1.35, 1.60)   # bond-peak height = max G(r) here (validation readouts)
 BOND_AREA_WINDOW = (1.30, 1.70)   # internal standard, raw metric: trapezoid area of the weighted G
 BOND_FIT_WINDOW = (1.20, 1.80)    # internal standard, fitted metric: Gaussian + linear background
@@ -225,14 +223,6 @@ def styles(names: list[str]) -> dict:
 
 # ── Curves and figure ───────────────────────────────────────────────────────
 
-def _window_max(r, g, window):
-    lo, hi = window
-    sel = (r >= lo) & (r <= hi)
-    if sel.sum() < 1:
-        raise GrCompareError(f"no points in the window {lo:g}–{hi:g} Å")
-    return float(np.max(g[sel]))
-
-
 def fit_gauss_linear(r, g, window=BOND_FIT_WINDOW) -> dict:
     """
     Least-squares G ≈ A/(σ√(2π))·exp(−(r−c)²/2σ²) + a + b·r over the window.
@@ -278,13 +268,16 @@ def _window_area(r, g, window):
     return float(np.trapezoid(g[sel], r[sel]))
 
 
-def prepare_curves(folder, names, *, normalize=True, window=NORM_WINDOW, offset=0.0,
+def prepare_curves(folder, names, *, normalize=False, offset=0.0,
                    weight_ref=None, area_standard=False, area_window=BOND_AREA_WINDOW,
                    area_metric="fit", fit_window=BOND_FIT_WINDOW):
     """
     [{"name", "label", "r", "y", "scale"}] in the given order, plus a list of
     warnings for files that were skipped. y = G/scale + i·offset, where scale
-    is the maximum in the window (1 when not normalizing).
+    is 1/s with the internal standard and 1 otherwise.
+
+    normalize: kept only so older scripts that pass normalize=False still run;
+    max-normalization was removed, and normalize=True raises GrCompareError.
 
     weight_ref: a _cx file name. Every _cx file's G(r) is then recomputed from
     F(Q)·N<f>²/N<f>²_ref (per-sulfonate electron weighting); non-_cx files are
@@ -297,18 +290,16 @@ def prepare_curves(folder, names, *, normalize=True, window=NORM_WINDOW, offset=
     multiplied by s = A_ref/A so every bond-peak area equals the reference's.
     area_metric "fit" (default): A = area of a Gaussian fitted with a linear
     background over fit_window (fit_gauss_linear); "raw": A = trapezoid area
-    in area_window, which includes the −4πρ0 r baseline. It replaces
-    max-normalization (normalize is ignored); scale = 1/s, and each curve also
+    in area_window, which includes the −4πρ0 r baseline. scale = 1/s, and each curve also
     gets "s", "area", "ref_area", "metric", "qmax" (from its _cx.cfg), a legend
     "×s" and, for "fit", "fit" (centre, FWHM, residual, ...).
     """
+    if normalize:
+        raise GrCompareError("max-normalization was removed; use the internal standard")
     try:
-        lo, hi = float(window[0]), float(window[1])
         offset = float(offset or 0)
     except (TypeError, ValueError):
-        raise GrCompareError("window and offset must be numbers")
-    if normalize and not lo < hi:
-        raise GrCompareError(f"normalization window needs lo < hi (got {lo:g}–{hi:g} Å)")
+        raise GrCompareError("offset must be a number")
     curves, warnings = [], []
     ref_comp = None
     ref_info = {}
@@ -343,7 +334,6 @@ def prepare_curves(folder, names, *, normalize=True, window=NORM_WINDOW, offset=
         ref_area, _f = metric(r_ref, g_ref)
         if ref_area <= 0:
             raise GrCompareError(f"reference area in {a_lo:g}–{a_hi:g} Å is {ref_area:.3g} (≤ 0)")
-        normalize = False
     for name in names:
         try:
             if ref_comp is not None:
@@ -352,9 +342,7 @@ def prepare_curves(folder, names, *, normalize=True, window=NORM_WINDOW, offset=
                 r, g, _comp = weighted_cx_gr(folder, name, ref_comp)
             else:
                 r, g = read_gr(os.path.join(folder, name))
-            scale = _window_max(r, g, (lo, hi)) if normalize else 1.0
-            if normalize and scale <= 0:
-                raise GrCompareError(f"maximum in {lo:g}–{hi:g} Å is {scale:.3g} (≤ 0); can't normalize")
+            scale = 1.0
             extra = dict(ref_info, qmax=cx_qmax(folder, name)) if ref_info else {}
             if area_standard:
                 area, fit = metric(r, g)
@@ -375,15 +363,12 @@ def prepare_curves(folder, names, *, normalize=True, window=NORM_WINDOW, offset=
     return curves, warnings
 
 
-def build_figure(curves, *, normalize=True, window=NORM_WINDOW, r_range=R_RANGE,
-                 markers=True, uirevision="grcompare", area_window=None):
+def build_figure(curves, *, r_range=R_RANGE, markers=True, uirevision="grcompare",
+                 area_window=None):
     st = styles([c["name"] for c in curves])
     fig = go.Figure()
     if area_window is not None:
         fig.add_vrect(x0=area_window[0], x1=area_window[1], fillcolor="#adb5bd", opacity=0.15,
-                      line_width=0)
-    elif normalize:
-        fig.add_vrect(x0=window[0], x1=window[1], fillcolor="#adb5bd", opacity=0.15,
                       line_width=0)
     if markers:
         for i, x in enumerate(MARKERS):
@@ -406,8 +391,7 @@ def build_figure(curves, *, normalize=True, window=NORM_WINDOW, r_range=R_RANGE,
         xaxis=dict(title="r (Å)", range=list(r_range), uirevision=f"{lo:g}-{hi:g}"),
         yaxis_uirevision=f"{lo:g}-{hi:g}",
         yaxis_title=(("G(r) × s (area in %g–%g Å = reference's)" % tuple(area_window))
-                     if area_window is not None else
-                     ("G(r) / max in %g–%g Å" % tuple(window)) if normalize else "G(r) (Å⁻²)"),
+                     if area_window is not None else "G(r) (Å⁻²)"),
         template="plotly_white", margin=dict(l=70, r=20, t=30, b=50), uirevision=uirevision,
         # Inside the plot, top right, as in the PDF tab's I(Q) plot.
         legend=dict(x=0.98, y=0.98, xanchor="right", font=dict(size=10),
@@ -463,7 +447,7 @@ def _csv_curve_header(buf, curves):
 
 def curves_csv(curves, r_range=None) -> str:
     """
-    Plotted data (normalized and offset). Wide (one r column) when all files
+    Plotted data (weighted, scaled and offset). Wide (one r column) when all files
     share the r grid, otherwise long (file, r, y). Restricted to r_range if given.
     """
     def cut(c):

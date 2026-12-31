@@ -100,16 +100,14 @@ def _area_window(area_std, metric, a_lo, a_hi, f_lo, f_hi):
         raise GrCompareError("internal-standard window must be two numbers") from None
 
 
-def _figure_and_curves(folder, files, normalize, lo, hi, offset, rmin, rmax, markers,
+def _figure_and_curves(folder, files, offset, rmin, rmax, markers,
                        weighting=None, ref=None, area_std=None, a_lo=None, a_hi=None,
                        metric=None, f_lo=None, f_hi=None):
     metric, area_window = _area_window(area_std, metric, a_lo, a_hi, f_lo, f_hi)
     if area_window is not None and not _on(weighting):
         raise GrCompareError("the internal standard needs per-sulfonate weighting and a "
                              "reference: tick the weighting box")
-    norm = _on(normalize) and area_window is None
-    curves, warnings = prepare_curves(folder, files, normalize=norm, window=(lo, hi),
-                                      offset=offset,
+    curves, warnings = prepare_curves(folder, files, offset=offset,
                                       weight_ref=_weight_ref(weighting, ref, folder),
                                       area_standard=area_window is not None,
                                       **({"area_metric": metric, "area_window": area_window,
@@ -120,9 +118,8 @@ def _figure_and_curves(folder, files, normalize, lo, hi, offset, rmin, rmax, mar
         raise GrCompareError("r range must be two numbers")
     if not r_range[0] < r_range[1]:
         raise GrCompareError(f"r range needs min < max (got {r_range[0]:g}–{r_range[1]:g} Å)")
-    fig = build_figure(curves, normalize=norm,
-                       window=(float(lo), float(hi)), r_range=r_range,
-                       markers=_on(markers), uirevision=folder, area_window=area_window)
+    fig = build_figure(curves, r_range=r_range, markers=_on(markers), uirevision=folder,
+                       area_window=area_window)
     return fig, curves, warnings, r_range
 
 
@@ -130,9 +127,6 @@ def _figure_and_curves(folder, files, normalize, lo, hi, offset, rmin, rmax, mar
     Output("grc-graph", "figure"),
     Output("grc-status", "children"),
     Input("grc-files", "value"),
-    Input("grc-normalize", "value"),
-    Input("grc-norm-lo", "value"),
-    Input("grc-norm-hi", "value"),
     Input("grc-offset", "value"),
     Input("grc-rmin", "value"),
     Input("grc-rmax", "value"),
@@ -147,14 +141,14 @@ def _figure_and_curves(folder, files, normalize, lo, hi, offset, rmin, rmax, mar
     Input("grc-fit-hi", "value"),
     State("grc-folder-store", "data"),
 )
-def update_plot(files, normalize, lo, hi, offset, rmin, rmax, markers, weighting, ref,
+def update_plot(files, offset, rmin, rmax, markers, weighting, ref,
                 area_std, a_lo, a_hi, metric, f_lo, f_hi, folder):
     if not folder or not files:
         return _blank("Load a folder and choose .gr files"), ""
     if _on(weighting) and not ref:
         return _blank("Choose a reference"), f"⚠ {CHOOSE_REF}"
     try:
-        fig, curves, warnings, _r = _figure_and_curves(folder, files, normalize, lo, hi,
+        fig, curves, warnings, _r = _figure_and_curves(folder, files,
                                                        offset, rmin, rmax, markers,
                                                        weighting, ref, area_std, a_lo, a_hi,
                                                        metric, f_lo, f_hi)
@@ -165,13 +159,11 @@ def update_plot(files, normalize, lo, hi, offset, rmin, rmax, markers, weighting
     mismatch = qmax_mismatch(folder, files, ref if weighted else None)
     status = f"⚠ {mismatch}: compare with care\n" if mismatch else ""
     status += f"✔ {len(curves)} curve(s)"
-    if _on(normalize) and not area:
-        status += f", each divided by its maximum in {float(lo):g}–{float(hi):g} Å"
     if weighted:
         status += (f", each F(Q) weighted by N⟨f⟩²/N⟨f⟩² of the reference "
                    f"{_ref_text(ref, files)}")
         if area:
-            status += "\n" + _internal_standard(curves, ref, _on(normalize), files)
+            status += "\n" + _internal_standard(curves, ref, files)
         status += "\n" + _bond_peaks(curves, ref, folder, files)
     if warnings:
         status += "\n⚠ skipped: " + "; ".join(warnings)
@@ -182,7 +174,7 @@ def _ref_text(ref, files):
     return f"{label(ref)}" + ("" if ref in (files or []) else " (not plotted)")
 
 
-def _internal_standard(curves, ref, normalize_ticked, files=None):
+def _internal_standard(curves, ref, files=None):
     """Status lines for the internal standard: s (and fit) per curve, qmax, warnings."""
     if not curves:
         return "Internal standard: no curves"
@@ -211,8 +203,6 @@ def _internal_standard(curves, ref, normalize_ticked, files=None):
     if bad:
         lines.append(f"⚠ fit residual > {FIT_RESIDUAL_WARN * 100:g} % of the peak: "
                      + ", ".join(bad))
-    if normalize_ticked:
-        lines.append("(max-normalization is off while the internal standard is on)")
     fams = sorted({family(c["name"]) for c in curves} | {family(ref)})
     if len(fams) > 1:
         lines.append(f"⚠ mixed membrane families ({', '.join(fams)}): the internal standard "
@@ -245,9 +235,6 @@ def _bond_peaks(curves, ref, folder=None, files=None):
     Output("grc-export-status", "children"),
     Input("grc-export-btn", "n_clicks"),
     State("grc-files", "value"),
-    State("grc-normalize", "value"),
-    State("grc-norm-lo", "value"),
-    State("grc-norm-hi", "value"),
     State("grc-offset", "value"),
     State("grc-rmin", "value"),
     State("grc-rmax", "value"),
@@ -268,7 +255,7 @@ def _bond_peaks(curves, ref, folder=None, files=None):
     State("grc-csv-full", "value"),
     prevent_initial_call=True,
 )
-def export_plot(n_clicks, files, normalize, lo, hi, offset, rmin, rmax, markers, weighting,
+def export_plot(n_clicks, files, offset, rmin, rmax, markers, weighting,
                 ref, area_std, a_lo, a_hi, metric, f_lo, f_hi, folder, out_folder, stem,
                 formats, overwrite, csv_full=None):
     if not n_clicks:
@@ -278,7 +265,7 @@ def export_plot(n_clicks, files, normalize, lo, hi, offset, rmin, rmax, markers,
     if not formats:
         return "✘ Tick at least one format."
     try:
-        fig, curves, _w, r_range = _figure_and_curves(folder, files, normalize, lo, hi,
+        fig, curves, _w, r_range = _figure_and_curves(folder, files,
                                                       offset, rmin, rmax, markers,
                                                       weighting, ref, area_std, a_lo, a_hi,
                                                       metric, f_lo, f_hi)
