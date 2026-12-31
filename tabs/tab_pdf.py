@@ -309,6 +309,36 @@ def _gr_compare_panel():
                                 "toImageButtonOptions": {"format": "png", "scale": 4}},
                     )),
                 ]),
+                dcc.Store(id="grc-curve-store", data={}),
+                dbc.Card([
+                    dbc.CardHeader("Curves"),
+                    dbc.CardBody([
+                        html.Div(id="grc-curve-table"),
+                        html.Div("Order: weighting → s → factor → offset (y = G·s·factor + "
+                                 "offset). s: internal std (the Fitted/raw internal standard "
+                                 "when it is on, else 1), 1, or a manual value; use 1 for "
+                                 "curves without the bond peak, such as bulk water. factor: a "
+                                 "number or + − × ÷ expression, e.g. 9.32, 1/12.2, 12.2-10.9. "
+                                 "Hidden curves are neither plotted nor exported.",
+                                 style=_HINT_STYLE),
+                    ]),
+                ], className="mt-3"),
+                dcc.Store(id="grc-diff-store", data=[]),
+                dbc.Card([
+                    dbc.CardHeader("Differences"),
+                    dbc.CardBody([
+                        html.Div(id="grc-diff-table"),
+                        dbc.Button("+ Add difference", id="grc-diff-add", color="secondary",
+                                   size="sm", className="mt-1"),
+                        html.Div("A − k×B from the curves as set in the Curves table "
+                                 "(weighted, × s, × factor), recomputed on every change. A and B "
+                                 "can be hidden. B is interpolated onto A's r grid; only the r "
+                                 "range both have is kept. For water vs hydration: H hydrated − "
+                                 "H dry, with water at s = 1 and factor Δλ (shown in the status "
+                                 "line). Exported with the curves; the CSV records each recipe.",
+                                 style=_HINT_STYLE),
+                    ]),
+                ], className="mt-3"),
             ], width=8),
         ]),
     ])

@@ -254,7 +254,7 @@ class TestReferenceChoice(unittest.TestCase):
 
     def plot(self, files, weighting, ref, area_std=None):
         return self.cb.update_plot(files, 0, 1, 10, [], weighting, ref,
-                                   area_std, 1.3, 1.7, "fit", 1.2, 1.8, self.d)
+                                   area_std, 1.3, 1.7, "fit", 1.2, 1.8, None, None, self.d)
 
     def test_load_leaves_reference_empty(self):
         folder, names, sel, status, _out, opts, ref = self.cb.load_folder(1, self.d, None, None)
@@ -280,7 +280,7 @@ class TestReferenceChoice(unittest.TestCase):
         self.assertTrue(status.startswith("✔ 1 curve(s)"))
         self.assertNotIn("choose a reference", status)
         msg = self.cb.export_plot(1, [self.cs], 0, 1, 10, [], ["on"], None,
-                                  None, 1.3, 1.7, "fit", 1.2, 1.8, self.d, self.d, "x",
+                                  None, 1.3, 1.7, "fit", 1.2, 1.8, None, None, self.d, self.d, "x",
                                   ["csv"], [], ["full"])
         self.assertIn("choose a reference", msg)
         self.assertFalse(os.path.exists(os.path.join(self.d, "x.csv")))

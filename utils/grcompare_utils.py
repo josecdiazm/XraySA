@@ -8,7 +8,9 @@ order they were selected in (CURVE_COLORS), not by their file names.
 
 from __future__ import annotations
 
+import ast
 import io
+import operator
 import os
 import re
 
@@ -33,6 +35,43 @@ CURVE_COLORS = ["#000000", "#E69F00", "#56B4E9", "#009E73", "#0072B2", "#D55E00"
 
 class GrCompareError(ValueError):
     """Message fit for the UI."""
+
+
+# Per-curve settings (the Curves table): s_mode and factor.
+S_MODES = ("standard", "one", "manual")   # internal standard / s = 1 / typed value
+S_MODE_LABELS = {"standard": "internal std", "one": "1", "manual": "manual"}
+_OPS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
+        ast.Div: operator.truediv}
+
+
+def parse_factor(text) -> float:
+    """
+    A curve's factor from the Curves table: a number or + − × ÷ arithmetic with
+    parentheses, e.g. 9.32, 1/12.2, 12.2-10.9, (12.2-10.9)/2. Empty means 1.
+    Anything else (names, powers, calls) is refused. Must be finite and non-zero.
+    """
+    t = "1" if text is None or str(text).strip() == "" else str(text).strip()
+    t = t.replace("×", "*").replace("÷", "/").replace("−", "-").replace(",", ".")
+
+    def ev(n):
+        if isinstance(n, ast.Expression):
+            return ev(n.body)
+        if isinstance(n, ast.Constant) and isinstance(n.value, (int, float)) \
+                and not isinstance(n.value, bool):
+            return float(n.value)
+        if isinstance(n, ast.BinOp) and type(n.op) in _OPS:
+            return _OPS[type(n.op)](ev(n.left), ev(n.right))
+        if isinstance(n, ast.UnaryOp) and isinstance(n.op, (ast.USub, ast.UAdd)):
+            v = ev(n.operand)
+            return -v if isinstance(n.op, ast.USub) else v
+        raise ValueError
+    try:
+        v = ev(ast.parse(t, mode="eval"))
+    except (SyntaxError, ValueError, ZeroDivisionError, TypeError, RecursionError):
+        raise GrCompareError(f"factor {text!r} is not a number or + − × ÷ expression") from None
+    if not np.isfinite(v) or v == 0:
+        raise GrCompareError(f"factor {text!r} = {v:g}: must be finite and non-zero")
+    return float(v)
 
 
 # ── Files ───────────────────────────────────────────────────────────────────
@@ -270,11 +309,20 @@ def _window_area(r, g, window):
 
 def prepare_curves(folder, names, *, normalize=False, offset=0.0,
                    weight_ref=None, area_standard=False, area_window=BOND_AREA_WINDOW,
-                   area_metric="fit", fit_window=BOND_FIT_WINDOW):
+                   area_metric="fit", fit_window=BOND_FIT_WINDOW, curve_settings=None):
     """
-    [{"name", "label", "r", "y", "scale"}] in the given order, plus a list of
-    warnings for files that were skipped. y = G/scale + i·offset, where scale
-    is 1/s with the internal standard and 1 otherwise.
+    [{"name", "label", "r", "y", "scale", "show", ...}] in the given order, plus a
+    list of warnings for files that were skipped. Order of operations:
+    weighting -> s -> factor -> offset, i.e. y = G·s·factor + k·offset, and
+    scale = 1/(s·factor) ("divided by"). k counts shown curves only.
+
+    curve_settings: {name: {"show": bool, "s_mode": "standard"|"one"|"manual",
+    "s_value": float, "factor": str}} from the Curves table (missing = shown,
+    "standard", factor 1). s_mode "standard" uses the internal standard when it
+    is on (s = 1 when it is off); "one" fixes s = 1 and "manual" uses s_value,
+    both without fitting (e.g. bulk water, which has no bond peak). factor is
+    parse_factor's text (e.g. 9.32, 1/12.2). Hidden curves are returned with
+    show False (for later use, and so colours don't move) but get no offset.
 
     normalize: kept only so older scripts that pass normalize=False still run;
     max-normalization was removed, and normalize=True raises GrCompareError.
@@ -307,7 +355,9 @@ def prepare_curves(folder, names, *, normalize=False, offset=0.0,
         ref_comp = cx_composition(folder, weight_ref)
         if not ref_comp:
             raise GrCompareError(f"weighting reference {weight_ref} has no _cx .cfg composition")
-        ref_info = {"weight_ref": weight_ref, "ref_plotted": weight_ref in (names or []),
+        ref_shown = (curve_settings or {}).get(weight_ref, {}).get("show", True) is not False
+        ref_info = {"weight_ref": weight_ref,
+                    "ref_plotted": weight_ref in (names or []) and ref_shown,
                     "ref_qmax": cx_qmax(folder, weight_ref)}
     ref_area = None
     if area_standard:
@@ -334,33 +384,131 @@ def prepare_curves(folder, names, *, normalize=False, offset=0.0,
         ref_area, _f = metric(r_ref, g_ref)
         if ref_area <= 0:
             raise GrCompareError(f"reference area in {a_lo:g}–{a_hi:g} Å is {ref_area:.3g} (≤ 0)")
+    settings = curve_settings or {}
     for name in names:
+        cs_ = settings.get(name) or {}
+        s_mode = cs_.get("s_mode") or "standard"
+        show = cs_.get("show", True) is not False
         try:
+            if s_mode not in S_MODES:
+                raise GrCompareError(f"unknown s mode {s_mode!r}")
+            factor_text = str(cs_.get("factor") if cs_.get("factor") not in (None, "") else "1").strip()
+            factor = parse_factor(factor_text)
             if ref_comp is not None:
                 if not is_cx(name):
                     raise GrCompareError("not an explicit-Compton (_cx) file; weighting skipped it")
                 r, g, _comp = weighted_cx_gr(folder, name, ref_comp)
             else:
                 r, g = read_gr(os.path.join(folder, name))
-            scale = 1.0
+            s = 1.0
             extra = dict(ref_info, qmax=cx_qmax(folder, name)) if ref_info else {}
-            if area_standard:
+            legend = []
+            if s_mode == "standard" and area_standard:
                 area, fit = metric(r, g)
                 if area <= 0:
                     raise GrCompareError(f"area in {a_lo:g}–{a_hi:g} Å is {area:.3g} (≤ 0); "
-                                         "can't scale to the reference")
+                                         "can't scale to the reference (set its s to 1 or manual)")
                 s = ref_area / area
-                scale = 1.0 / s
-                extra = {**extra, "s": s, "area": area, "ref_area": ref_area, "metric": area_metric,
-                         "window": (a_lo, a_hi), "fit": fit,
-                         "qmax": cx_qmax(folder, name), "legend": f"{label(name)} ×{s:.3f}"}
+                extra = {**extra, "s": s, "s_mode": s_mode, "area": area, "ref_area": ref_area,
+                         "metric": area_metric, "window": (a_lo, a_hi), "fit": fit,
+                         "qmax": cx_qmax(folder, name)}
+                legend.append(f"×{s:.3f}")
+            elif s_mode == "one":
+                extra = {**extra, "s": 1.0, "s_mode": s_mode}
+            elif s_mode == "manual":
+                try:
+                    s = float(cs_.get("s_value"))
+                except (TypeError, ValueError):
+                    raise GrCompareError("manual s needs a number") from None
+                if not np.isfinite(s) or s <= 0:
+                    raise GrCompareError(f"manual s = {s:g}: must be > 0")
+                extra = {**extra, "s": s, "s_mode": s_mode}
+                legend.append(f"×{s:g} (s)")
+            if factor != 1.0:
+                legend.append(f"×{factor_text}")
+            if legend:
+                extra["legend"] = f"{label(name)} " + " ".join(legend)
         except (GrCompareError, OSError) as exc:
             warnings.append(f"{name}: {exc}")
             continue
-        i = len(curves)
-        curves.append({"name": name, "label": label(name), "r": r, "G": g, "scale": scale,
-                       "y": g / scale + i * offset, "offset": i * offset, **extra})
+        k = sum(1 for c in curves if c["show"])
+        off = k * offset if show else 0.0
+        mult = s * factor
+        curves.append({"name": name, "label": label(name), "r": r, "G": g, "scale": 1.0 / mult,
+                       "factor": factor, "factor_text": factor_text, "show": show,
+                       "y": g * mult + off, "offset": off, **extra})
     return curves, warnings
+
+
+def delta_lambda(folder, a, b):
+    """
+    O(a) − O(b) from the two _cx .cfg compositions: the water per sulfonate a has
+    more than b when both are the same membrane (same backbone O). None if either
+    composition is missing or has no O.
+    """
+    ca, cb = cx_composition(folder, a), cx_composition(folder, b)
+    if not ca or not cb:
+        return None
+    from utils.compton_utils import parse_composition
+    oa, ob = dict(parse_composition(ca)).get("O"), dict(parse_composition(cb)).get("O")
+    return None if oa is None or ob is None else float(oa) - float(ob)
+
+
+def difference_curves(curves, diffs, *, offset=0.0, folder=None):
+    """
+    Differences from the Differences list, recomputed from the current curves:
+    D = A − k·B with A and B as prepared (weighted, × s, × factor; no offset).
+    B is interpolated onto A's r grid and D is kept only where both have data
+    (a warning says when that cuts the range). diffs: [{"id", "a", "b", "k",
+    "show", "label"}]; a and b are file names among the selected curves (shown
+    or hidden). Shown differences take the offset slots after the shown curves.
+    Returns (difference curves, warnings).
+    """
+    by = {c["name"]: c for c in curves}
+    out, warnings = [], []
+    slot = sum(1 for c in curves if c.get("show", True))
+    for d in diffs or []:
+        a, b = d.get("a"), d.get("b")
+        k_text = str(d.get("k") if d.get("k") not in (None, "") else "1").strip()
+        default = f"{label(a) if a else '?'} − " + ("" if k_text == "1" else f"{k_text}×") + \
+            f"{label(b) if b else '?'}"
+        name = (d.get("label") or "").strip() or default
+        try:
+            if not a or not b:
+                raise GrCompareError("choose both curves")
+            if a == b:
+                raise GrCompareError("A and B are the same curve")
+            missing = [x for x in (a, b) if x not in by]
+            if missing:
+                raise GrCompareError(", ".join(label(x) for x in missing) +
+                                     " is not among the plotted curves (selected and not skipped)")
+            k = parse_factor(k_text)
+        except GrCompareError as exc:
+            warnings.append(f"difference {name}: {exc}")
+            continue
+        ca, cb = by[a], by[b]
+        ya, yb = ca["y"] - ca["offset"], cb["y"] - cb["offset"]
+        lo, hi = max(ca["r"][0], cb["r"][0]), min(ca["r"][-1], cb["r"][-1])
+        sel = (ca["r"] >= lo - 1e-9) & (ca["r"] <= hi + 1e-9)
+        if not sel.any():
+            warnings.append(f"difference {name}: the two r ranges don't overlap")
+            continue
+        if ca["r"][0] < lo - 1e-9 or ca["r"][-1] > hi + 1e-9:
+            warnings.append(f"difference {name}: kept only r {lo:g}–{hi:g} Å, where both curves "
+                            "have data")
+        r = ca["r"][sel]
+        D = ya[sel] - k * np.interp(r, cb["r"], yb)
+        show = d.get("show", True) is not False
+        off = slot * offset if show else 0.0
+        slot += 1 if show else 0
+        dl = delta_lambda(folder, a, b) if folder else None
+        extra = {key: ca[key] for key in ("weight_ref", "ref_plotted", "ref_qmax") if key in ca}
+        out.append({"name": f"difference:{d.get('id')}", "label": name, "legend": name,
+                    "kind": "difference", "a": a, "b": b, "k": k, "k_text": k_text,
+                    "recipe": f"{label(a)} - {k_text} x {label(b)}", "delta_lambda": dl,
+                    "r": r, "G": D, "y": D + off, "offset": off, "scale": 1.0, "factor": 1.0,
+                    "show": show, **extra})
+    return out, warnings
 
 
 def build_figure(curves, *, r_range=R_RANGE, markers=True, uirevision="grcompare",
@@ -381,6 +529,8 @@ def build_figure(curves, *, r_range=R_RANGE, markers=True, uirevision="grcompare
                           annotation_font=dict(size=9, color="#888"))
     lo, hi = r_range
     for c in curves:
+        if not c.get("show", True):
+            continue
         s = st[c["name"]]
         # Plot only the r range, so autoscale / double-click returns to it, not to r_max.
         sel = (c["r"] >= lo) & (c["r"] <= hi)
@@ -412,10 +562,11 @@ def _csv_setup_header(buf, curves):
     buf.write(f"# per-sulfonate weighting reference: {ref} "
               f"({'plotted' if c0.get('ref_plotted') else 'not plotted'})"
               f", qmax {'unknown' if c0.get('ref_qmax') is None else format(c0['ref_qmax'], 'g')} 1/A\n")
-    if "s" in c0:
-        how = ("Fitted (Gaussian + linear background)" if c0.get("metric") == "fit"
+    std = next((c for c in curves if c.get("s_mode") == "standard"), None)
+    if std is not None:
+        how = ("Fitted (Gaussian + linear background)" if std.get("metric") == "fit"
                else "raw area (includes -4 pi rho0 r)")
-        buf.write(f"# internal standard: {how}, window {c0['window'][0]:g}-{c0['window'][1]:g} A; "
+        buf.write(f"# internal standard: {how}, window {std['window'][0]:g}-{std['window'][1]:g} A; "
                   "s per curve below\n")
     else:
         buf.write("# internal standard: off\n")
@@ -426,12 +577,41 @@ def _csv_setup_header(buf, curves):
             f"{k} {'unknown' if v is None else format(v, 'g')}" for k, v in q.items()) + " 1/A\n")
 
 
-def _csv_curve_header(buf, curves):
-    """'# ...' lines: scale and offset of each curve, and its internal-standard numbers."""
+def _with_inputs(curves, context):
+    """The exported curves plus the hidden ones their differences use (header lines only)."""
+    if not context:
+        return curves
+    used = {x for c in curves if c.get("kind") == "difference" for x in (c["a"], c["b"])}
+    names = {c["name"] for c in curves}
+    return curves + [dict(c, _input_only=True) for c in context
+                     if c["name"] in used and c["name"] not in names]
+
+
+def _csv_curve_header(buf, curves, context=None):
+    """
+    '# ...' lines: s, factor, scale and offset of each curve, its internal-standard
+    numbers, and each difference's recipe. context (all prepared curves) adds the
+    hidden curves a difference uses, marked as not exported.
+    """
+    curves = _with_inputs(curves, context)
     _csv_setup_header(buf, curves)
+    buf.write("# order: weighting -> s -> factor -> offset; y = G * s * factor + offset\n")
     for c in curves:
-        buf.write(f"# {c['label']}: scale (divided by) = {c['scale']:.6g}, offset = {c['offset']:g}\n")
-        if "s" in c:
+        if c.get("kind") == "difference":
+            dl = c.get("delta_lambda")
+            buf.write(f"# {c['label']}: difference = {c['recipe']} (k = {c['k']:.6g}; A and B "
+                      f"as listed: weighted, x s, x factor), offset = {c['offset']:g}"
+                      + (f"; delta lambda from .cfg O = {dl:.4g}" if dl is not None else "") + "\n")
+            continue
+        mode = {"standard": "internal standard", "one": "fixed 1", "manual": "manual"}.get(
+            c.get("s_mode"), "none")
+        ft = c.get("factor_text", "1")
+        fv = c.get("factor", 1.0)
+        tag = " [hidden; used by a difference, not exported]" if c.get("_input_only") else ""
+        buf.write(f"# {c['label']}{tag}: s = {c.get('s', 1.0):.6g} ({mode}), factor = {ft}"
+                  + (f" (= {fv:.6g})" if ft != f"{fv:g}" else "")
+                  + f", scale (divided by) = {c['scale']:.6g}, offset = {c['offset']:g}\n")
+        if c.get("s_mode") == "standard":
             qm = f", at qmax {c['qmax']:g} 1/A" if c.get("qmax") else ""
             how = ("Gaussian + linear fit" if c.get("metric") == "fit" else "raw area") + \
                 (f" in {c['window'][0]:g}-{c['window'][1]:g} A" if c.get("window") else "")
@@ -457,11 +637,13 @@ def curves_csv(curves, r_range=None) -> str:
         return c["r"][sel], c["y"][sel]
 
     buf = io.StringIO()
+    context = curves
+    curves = [c for c in curves if c.get("show", True)]
     cut_curves = [(c, *cut(c)) for c in curves]
     same = all(len(r) == len(cut_curves[0][1]) and np.allclose(r, cut_curves[0][1], rtol=0, atol=1e-9)
                for _c, r, _y in cut_curves)
     buf.write("# G(r) comparison exported by XraySA\n")
-    _csv_curve_header(buf, curves)
+    _csv_curve_header(buf, curves, context)
     if same:
         buf.write("r_A," + ",".join(c["label"] for c in curves) + "\n")
         r0 = cut_curves[0][1]
@@ -475,7 +657,7 @@ def curves_csv(curves, r_range=None) -> str:
     return buf.getvalue()
 
 
-def curve_csv(c, r_range=None) -> str:
+def curve_csv(c, r_range=None, context=None) -> str:
     """One curve as plotted (weighted, scaled, offset): r_A and its values. Restricted to r_range if given."""
     r, y = c["r"], c["y"]
     if r_range is not None:
@@ -483,7 +665,7 @@ def curve_csv(c, r_range=None) -> str:
         r, y = r[sel], y[sel]
     buf = io.StringIO()
     buf.write("# G(r) comparison exported by XraySA (one curve)\n")
-    _csv_curve_header(buf, [c])
+    _csv_curve_header(buf, [c], context)
     buf.write(f"r_A,{c['label']}\n")
     for ri, yi in zip(r, y):
         buf.write(f"{ri:.6g},{yi:.8g}\n")
@@ -506,6 +688,10 @@ def export(fig, curves, folder, stem, formats, overwrite, csv_r_range=None):
     stem = (stem or "").strip() or "gr_comparison"
     if os.sep in stem:
         raise GrCompareError("file name must not contain a path separator")
+    context = curves
+    curves = [c for c in curves if c.get("show", True)]       # hidden curves are not exported
+    if not curves:
+        raise GrCompareError("every curve is hidden: nothing to export")
     written, skipped = [], []
     for fmt in formats:
         if fmt == "csv_each":
@@ -521,7 +707,7 @@ def export(fig, curves, folder, stem, formats, overwrite, csv_r_range=None):
                     skipped.append(os.path.basename(path))
                     continue
                 with open(path, "w", encoding="utf-8") as fh:
-                    fh.write(curve_csv(c, csv_r_range))
+                    fh.write(curve_csv(c, csv_r_range, context))
                 written.append(os.path.basename(path))
             continue
         path = os.path.join(folder, f"{stem}.{fmt}")
@@ -530,7 +716,7 @@ def export(fig, curves, folder, stem, formats, overwrite, csv_r_range=None):
             continue
         if fmt == "csv":
             with open(path, "w", encoding="utf-8") as fh:
-                fh.write(curves_csv(curves, csv_r_range))
+                fh.write(curves_csv(context, csv_r_range))
         else:
             fig.write_image(path, format=fmt, width=1100, height=650, scale=(3 if fmt == "png" else 1))
         written.append(os.path.basename(path))
